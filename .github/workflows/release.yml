@@ -38,7 +38,8 @@ jobs:
         run: |
           set -euo pipefail
           sha=$(git rev-parse HEAD)
-          released=$(git tag --points-at "$sha" -l 'v*')
+          # Only a release tag (vX.Y.Z) counts; a stray v* tag must not block the release.
+          released=$(git tag --points-at "$sha" -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
           if [ -n "$released" ]; then
             echo "main tip $sha is already released as $released"
             echo "release=false" >> "$GITHUB_OUTPUT"; exit 0

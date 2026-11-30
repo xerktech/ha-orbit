@@ -12,8 +12,9 @@ paths:
   `release.yml` follow pipelines' conventions written out by hand; keep them in step with
   pipelines' `docs/usage.md` rather than inventing new ones.
 - The required check is `pr / gate` (the `gate` job's `name:`), the org's uniform check name;
-  main's ruleset requires it (XERK-3583 adds the ruleset). Never rename it, add a paths filter to `pr.yml`, or put an `if:` on the job: a
-  required check that never reports blocks every PR.
+  main's ruleset requires it (XERK-3583 adds the ruleset).
+- Never rename that job, add a paths filter to `pr.yml`, or put an `if:` on the job: a required
+  check that never reports blocks every PR.
 - GitHub-hosted runners only. Fork PRs run this repo's workflows; never point a job at a
   self-hosted (k8x) runner.
 - Release version = `VERSION` (MAJOR.MINOR) + the next patch from `v*` tags. The version is

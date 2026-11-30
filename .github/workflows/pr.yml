@@ -4,8 +4,8 @@ name: pr
 # and public repos can't call the private pipelines repo, so the steps live here.
 #   - One job on one VM (pipelines' consolidation rule: none of this needs its own VM).
 #   - The job's name is `pr / gate`, the org's uniform required-check name (main's ruleset
-#     requires it once XERK-3583 adds the ruleset). Don't rename it, and don't add a paths filter or an `if:`: a required check that never
-#     reports blocks the PR.
+#     requires it once XERK-3583 adds the ruleset). Don't rename it, and don't add a paths
+#     filter or an `if:`: a required check that never reports blocks the PR.
 #   - GitHub-hosted runners only: fork PRs run here (after a maintainer approves them).
 on:
   pull_request:
