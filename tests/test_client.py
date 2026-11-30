@@ -403,3 +403,14 @@ async def test_disconnect_cancels_resync(session):
     await client.async_disconnect()
     await asyncio.sleep(0)
     assert task.cancelled()
+
+
+async def test_press_right_after_background_reconnect_resyncs_first(session):
+    """paho reconnected by itself; a press before the resync reply must wait."""
+    t = FakeTransport()
+    client = await _ready(session, t)  # door CLOSED
+    t.hubs = [{**HUB, "reported": {"mdev": {"door": 1}}}]  # opened while offline
+    client._handle_connect()  # paho's background reconnect callback
+    await client.async_open_door("HUB1")
+    assert _cmds(t) == []  # resynced to OPEN first; a press would close it
+    await asyncio.gather(*client._tasks)

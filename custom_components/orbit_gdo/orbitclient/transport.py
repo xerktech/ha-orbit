@@ -182,7 +182,9 @@ class PahoMqttTransport:
         self._resolve_first(None)
 
     def _loop_connected(self) -> None:
-        if self._client is None:
+        # The session may have dropped again before this ran; on_disconnect
+        # (paho thread) already cleared the flag, so don't set it on a dead one.
+        if self._client is None or not self._client.is_connected():
             return
         self._connected = True
         if self._on_connect:
