@@ -1,0 +1,94 @@
+name: release
+
+# One release per merged change to the integration, following xerktech/pipelines' release
+# conventions (docs/usage.md "Releasing a component"), written out here because this public
+# repo can't call the private pipelines repo:
+#   - VERSION holds MAJOR.MINOR; the patch is one past the highest vMAJOR.MINOR.p tag. Bump
+#     VERSION in a PR for a minor/major release. Releases never commit to main.
+#   - The version is stamped into manifest.json inside the release zip, which is what HACS
+#     installs (hacs.json zip_release). The repo's manifest version is not the source of truth.
+#   - The git tag is created with the GitHub release, in one call, last. Everything before it
+#     is idempotent, so a failed run is simply re-run. Tags are never moved (the ruleset
+#     "release tags are permanent" refuses it).
+#   - A run releases main's tip. GitHub keeps one pending run per concurrency group, so two
+#     quick merges can land in one release; nothing is ever skipped.
+on:
+  push:
+    branches: [main]
+    paths: ['custom_components/**', 'VERSION', 'hacs.json']
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main, fetch-depth: 0 }
+
+      - name: Plan
+        id: plan
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          # Only a release tag (vX.Y.Z) counts; a stray v* tag must not block the release.
+          released=$(git tag --points-at "$sha" -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
+          if [ -n "$released" ]; then
+            echo "main tip $sha is already released as $released"
+            echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          line=$(tr -d '[:space:]' < VERSION)
+          [[ "$line" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION must be MAJOR.MINOR, got '$line'"; exit 1; }
+          latest=$(git tag -l 'v*.*.*' | sed 's/^v//' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)
+          if [ -n "$latest" ] && [ "$(printf '%s\n%s\n' "${latest%.*}" "$line" | sort -V | head -n1)" != "${latest%.*}" ]; then
+            echo "::error::VERSION $line is below the released line ${latest%.*}"; exit 1
+          fi
+          if [ -n "$latest" ] && ! git merge-base --is-ancestor "v$latest" "$sha"; then
+            echo "::error::main tip $sha does not contain the latest release v$latest"; exit 1
+          fi
+          last=$(git tag -l "v$line.*" | sed "s/^v$line\.//" | grep -E '^[0-9]+$' | sort -n | tail -n1 || true)
+          version="$line.$(( ${last:--1} + 1 ))"
+          echo "releasing v$version at $sha"
+          { echo "release=true"; echo "version=$version"; echo "sha=$sha"; } >> "$GITHUB_OUTPUT"
+
+      - name: Build the HACS zip
+        if: steps.plan.outputs.release == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          src=custom_components/orbit_gdo
+          jq --arg v "$VERSION" '.version = $v' "$src/manifest.json" > manifest.tmp
+          mv manifest.tmp "$src/manifest.json"
+          # Files at the zip's root: HACS extracts it into custom_components/orbit_gdo/.
+          (cd "$src" && python3 -m zipfile -c "$GITHUB_WORKSPACE/orbit_gdo.zip" ./*)
+          python3 -m zipfile -l orbit_gdo.zip
+          python3 - <<'PY'
+          import json, os, zipfile
+          with zipfile.ZipFile("orbit_gdo.zip") as z:
+              assert json.loads(z.read("manifest.json"))["version"] == os.environ["VERSION"]
+              assert "orbitclient/orbit_ca.pem" in z.namelist()
+          PY
+
+      - name: Publish
+        if: steps.plan.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.plan.outputs.version }}
+          SHA: ${{ steps.plan.outputs.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # gh creates a draft, uploads the zip, then publishes. A run that failed in between
+          # leaves a tagless draft; drop it so the re-run starts clean.
+          gh api "repos/$REPO/releases" --paginate \
+            --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id" |
+            while read -r id; do gh api -X DELETE "repos/$REPO/releases/$id"; done
+          gh release create "$TAG" orbit_gdo.zip --target "$SHA" --title "$TAG" --generate-notes

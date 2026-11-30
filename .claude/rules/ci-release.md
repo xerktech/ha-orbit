@@ -1,0 +1,28 @@
+---
+paths:
+  - ".github/**"
+  - "VERSION"
+  - "hacs.json"
+  - "custom_components/orbit_gdo/manifest.json"
+---
+
+# CI and release
+
+- This repo is public, so it can't call the private `xerktech/pipelines` repo. `pr.yml` and
+  `release.yml` follow pipelines' conventions written out by hand; keep them in step with
+  pipelines' `docs/usage.md` rather than inventing new ones.
+- The required check is `pr / gate` (the `gate` job's `name:`), the org's uniform check name;
+  the ruleset "main: pr / gate required" requires it.
+- Never rename that job, add a paths filter to `pr.yml`, or put an `if:` on the job: a required
+  check that never reports blocks every PR.
+- GitHub-hosted runners only. Fork PRs run this repo's workflows; never point a job at a
+  self-hosted (k8x) runner.
+- Release version = `VERSION` (MAJOR.MINOR) + the next patch from `v*` tags. The version is
+  stamped into the release zip's `manifest.json`; the repo's `manifest.json` version is not read
+  by anything. Bump `VERSION` in a PR for a minor or major release.
+- The HACS validation step runs `ghcr.io/hacs/action` by digest. `uses: hacs/action@<sha>`
+  pins nothing: its action.yml pulls the moving `:main` image.
+- HACS installs the release asset `orbit_gdo.zip` (`hacs.json` `zip_release`). Renaming the
+  asset or dropping `zip_release` breaks every existing install's updates.
+- Release tags are permanent: a bad release is fixed by a new one, never by moving or deleting
+  its tag (the ruleset "release tags are permanent" refuses both).
