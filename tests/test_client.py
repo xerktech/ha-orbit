@@ -760,3 +760,15 @@ async def test_toggle_resyncs_a_stale_cache_first(session):
     client._mark_stale()
     await client.async_toggle_door("HUB1")
     assert t.state == "stopped"  # pressed on the real (moving) door
+
+
+async def test_stop_during_toggle_settle_drops_the_toggle(session, monkeypatch):
+    """A stop sent while a toggle waits out the settle: nothing presses."""
+    monkeypatch.setattr(const, "PRESS_SETTLE", 0.2)
+    t = DoorSim("stopped", "closing")
+    client = await _ready(session, t)
+    toggle = asyncio.create_task(client.async_toggle_door("HUB1"))
+    await asyncio.sleep(0.05)
+    await client.async_stop_door("HUB1")
+    await toggle
+    assert _cmds(t) == [] and t.state == "stopped"
