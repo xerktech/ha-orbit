@@ -187,6 +187,10 @@ class PahoMqttTransport:
         if self._client is None or not self._client.is_connected():
             return
         self._connected = True
+        if not self._client.is_connected():
+            # Dropped between the check and the set (paho thread); undo.
+            self._connected = False
+            return
         if self._on_connect:
             self._on_connect()
 

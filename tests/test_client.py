@@ -414,3 +414,25 @@ async def test_press_right_after_background_reconnect_resyncs_first(session):
     await client.async_open_door("HUB1")
     assert _cmds(t) == []  # resynced to OPEN first; a press would close it
     await asyncio.gather(*client._tasks)
+
+
+class _StubPaho:
+    def __init__(self, connected):
+        self.connected = connected
+
+    def is_connected(self):
+        return self.connected
+
+
+@pytest.mark.parametrize("paho_connected", [False, True])
+def test_queued_connect_callback_respects_paho_state(paho_connected):
+    """A connect callback that runs after paho already dropped is ignored."""
+    from orbitclient.transport import PahoMqttTransport
+
+    transport = PahoMqttTransport()
+    calls = []
+    transport._client = _StubPaho(paho_connected)
+    transport._on_connect = lambda: calls.append(1)
+    transport._loop_connected()
+    assert transport.is_connected is paho_connected
+    assert calls == ([1] if paho_connected else [])
