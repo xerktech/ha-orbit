@@ -3,8 +3,8 @@ name: pr
 # PR CI, following xerktech/pipelines' conventions (docs/usage.md "pr.yml"). This repo is public,
 # and public repos can't call the private pipelines repo, so the steps live here.
 #   - One job on one VM (pipelines' consolidation rule: none of this needs its own VM).
-#   - The job's name is `pr / gate`, the check every xerktech repo's main ruleset requires.
-#     Don't rename it, and don't add a paths filter or an `if:`: a required check that never
+#   - The job's name is `pr / gate`, the org's uniform required-check name (main's ruleset
+#     requires it once XERK-3583 adds the ruleset). Don't rename it, and don't add a paths filter or an `if:`: a required check that never
 #     reports blocks the PR.
 #   - GitHub-hosted runners only: fork PRs run here (after a maintainer approves them).
 on:
@@ -55,13 +55,16 @@ jobs:
         run: uv run pytest -q
 
       - name: HACS validation
-        # hacs/action's last tagged release is from 2022; HACS documents @main. Pinned to a main
-        # commit so this public repo's CI never runs code that changed under it.
-        uses: hacs/action@1ebf01c408f29afcb6406bd431bc98fd8cbb15aa # main, 2026-06-08
-        with:
-          category: integration
+        # hacs/action is only a wrapper around this image, and it names the image by the moving
+        # tag :main, so pinning the action's commit pins nothing. Run the image by digest
+        # (ghcr.io/hacs/action:main as of 2026-11-30) and pass its inputs as INPUT_* env.
+        uses: docker://ghcr.io/hacs/action@sha256:cd00fe11ceb74bd469c8511c32d37020c6bb42542d42d37a75be0878c28912a1
+        env:
+          INPUT_CATEGORY: integration
           # brands: a brand-new domain isn't in home-assistant/brands yet.
           # license: HACS reads the license from GitHub's repo metadata, which
           #   is derived from the DEFAULT branch. On a PR whose LICENSE isn't on
           #   main yet this is a false negative; it passes once merged.
-          ignore: brands license
+          INPUT_IGNORE: brands license
+          INPUT_COMMENT: "false"
+          INPUT_GITHUB_TOKEN: ${{ github.token }}

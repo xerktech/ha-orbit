@@ -8,7 +8,8 @@ name: release
 #   - The version is stamped into manifest.json inside the release zip, which is what HACS
 #     installs (hacs.json zip_release). The repo's manifest version is not the source of truth.
 #   - The git tag is created with the GitHub release, in one call, last. Everything before it
-#     is idempotent, so a failed run is simply re-run. Tags are never moved (tag ruleset).
+#     is idempotent, so a failed run is simply re-run. Tags are never moved (the tag ruleset
+#     enforces it once XERK-3583 adds it).
 #   - A run releases main's tip. GitHub keeps one pending run per concurrency group, so two
 #     quick merges can land in one release; nothing is ever skipped.
 on:
@@ -37,8 +38,9 @@ jobs:
         run: |
           set -euo pipefail
           sha=$(git rev-parse HEAD)
-          if git tag --points-at "$sha" | grep -q '^v'; then
-            echo "main tip $sha is already released as $(git tag --points-at "$sha" | grep '^v')"
+          released=$(git tag --points-at "$sha" -l 'v*')
+          if [ -n "$released" ]; then
+            echo "main tip $sha is already released as $released"
             echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           line=$(tr -d '[:space:]' < VERSION)
@@ -46,6 +48,9 @@ jobs:
           latest=$(git tag -l 'v*.*.*' | sed 's/^v//' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)
           if [ -n "$latest" ] && [ "$(printf '%s\n%s\n' "${latest%.*}" "$line" | sort -V | head -n1)" != "${latest%.*}" ]; then
             echo "::error::VERSION $line is below the released line ${latest%.*}"; exit 1
+          fi
+          if [ -n "$latest" ] && ! git merge-base --is-ancestor "v$latest" "$sha"; then
+            echo "::error::main tip $sha does not contain the latest release v$latest"; exit 1
           fi
           last=$(git tag -l "v$line.*" | sed "s/^v$line\.//" | grep -E '^[0-9]+$' | sort -n | tail -n1 || true)
           version="$line.$(( ${last:--1} + 1 ))"
@@ -77,4 +82,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ steps.plan.outputs.version }}
           SHA: ${{ steps.plan.outputs.sha }}
-        run: gh release create "$TAG" orbit_gdo.zip --target "$SHA" --title "$TAG" --generate-notes
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # gh creates a draft, uploads the zip, then publishes. A run that failed in between
+          # leaves a tagless draft; drop it so the re-run starts clean.
+          gh api "repos/$REPO/releases" --paginate \
+            --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id" |
+            while read -r id; do gh api -X DELETE "repos/$REPO/releases/$id"; done
+          gh release create "$TAG" orbit_gdo.zip --target "$SHA" --title "$TAG" --generate-notes
