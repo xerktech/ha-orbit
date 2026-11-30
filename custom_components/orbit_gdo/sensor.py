@@ -1,4 +1,4 @@
-"""Diagnostic sensors for Orbit hubs (Wi-Fi signal)."""
+"""Sensors for Orbit hubs: door position, and Wi-Fi signal (diagnostic)."""
 
 from __future__ import annotations
 
@@ -17,18 +17,36 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import OrbitConfigEntry, OrbitDataUpdateCoordinator
 from .entity import OrbitEntity, async_add_entities_when_present
-from .orbitclient import OrbitDevice
+from .orbitclient import DoorState, OrbitDevice
 
 
 @dataclass(frozen=True, kw_only=True)
 class OrbitSensorDescription(SensorEntityDescription):
-    """Describes an Orbit diagnostic sensor."""
+    """Describes an Orbit sensor."""
 
-    value_fn: Callable[[OrbitDevice], int | None]
+    value_fn: Callable[[OrbitDevice], int | str | None]
     exists_fn: Callable[[OrbitDevice], bool]
 
 
+#: The cover's state can't tell "fully open" from "stopped part-way" (both are
+#: `open`); this sensor names all five positions the hub reports.
+_DOOR_POSITION: dict[DoorState, str] = {
+    DoorState.CLOSED: "closed",
+    DoorState.OPEN: "open",
+    DoorState.STOPPED: "partially_open",
+    DoorState.OPENING: "opening",
+    DoorState.CLOSING: "closing",
+}
+
 SENSORS: tuple[OrbitSensorDescription, ...] = (
+    OrbitSensorDescription(
+        key="door_position",
+        translation_key="door_position",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(_DOOR_POSITION.values()),
+        value_fn=lambda d: _DOOR_POSITION.get(d.door_state),
+        exists_fn=lambda _d: True,
+    ),
     OrbitSensorDescription(
         key="wifi_rssi",
         device_class=SensorDeviceClass.SIGNAL_STRENGTH,
@@ -51,7 +69,7 @@ async def async_setup_entry(
 
 
 class OrbitSensor(OrbitEntity, SensorEntity):
-    """A diagnostic sensor derived from a device attribute."""
+    """A sensor derived from a device attribute."""
 
     entity_description: OrbitSensorDescription
 
@@ -66,7 +84,7 @@ class OrbitSensor(OrbitEntity, SensorEntity):
         self._attr_unique_id = f"{device_id}_{description.key}"
 
     @property
-    def native_value(self) -> int | None:
+    def native_value(self) -> int | str | None:
         device = self.device
         if device is None:
             return None
