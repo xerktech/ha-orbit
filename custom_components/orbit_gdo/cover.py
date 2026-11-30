@@ -71,18 +71,11 @@ class OrbitCover(OrbitEntity, CoverEntity):
 
     @property
     def current_cover_position(self) -> int | None:
-        """0/100 at the ends; 50 for a door stopped part-way (real position unknown).
+        """A position that greys out the arrow a press can't serve.
 
-        Without a position, Home Assistant treats any not-closed door as fully
-        open and disables "open" - so a door stopped part-way could only be
-        closed. Reporting it as part-way enables both directions.
+        See ``OrbitClient.cover_position``: the hub reports no real position.
         """
-        device = self.device
-        if device is None:
-            return None
-        return {DoorState.CLOSED: 0, DoorState.OPEN: 100, DoorState.STOPPED: 50}.get(
-            device.door_state
-        )
+        return self.coordinator.client.cover_position(self._device_id)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
@@ -99,6 +92,14 @@ class OrbitCover(OrbitEntity, CoverEntity):
 
     async def async_stop_cover(self, **kwargs: Any) -> None:
         await self._command(self.coordinator.client.async_stop_door)
+
+    async def async_toggle(self, **kwargs: Any) -> None:
+        """One press, like the wall button (tile icon taps, remotes).
+
+        Home Assistant's default would call close on any not-closed door,
+        which for a door stopped on the way down means driving it up first.
+        """
+        await self._command(self.coordinator.client.async_toggle_door)
 
     async def _command(self, func) -> None:
         try:

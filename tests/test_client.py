@@ -518,7 +518,7 @@ async def test_background_resync_notifies(session):
     t.hubs = [{**HUB, "reported": {"mdev": {"door": 1}}}]
     client._handle_connect()  # what paho triggers after a background reconnect
     await asyncio.gather(*client._tasks)
-    assert [d.door_state for d in seen] == [DoorState.OPEN]
+    assert seen[-1].door_state is DoorState.OPEN  # resync result reached HA
 
 
 async def test_disconnect_cancels_resync(session):
@@ -632,3 +632,143 @@ async def test_press_result_from_a_resync_wakes_the_wait(session):
     await client.async_get_devices()  # the coordinator's periodic poll
     await opening  # woken by the list, no timeout
     assert client.devices["HUB1"].door_state is DoorState.OPENING
+
+
+async def test_press_direction_of_a_stopped_door(session):
+    """Drives which arrow the cover offers: a stopped door reverses."""
+    t = DoorSim()
+    client = await _ready(session, t)
+    assert client.press_direction("HUB1") is None  # closed: not "stopped"
+    t.set("opening")
+    t.set("stopped")
+    assert client.press_direction("HUB1") is DoorState.CLOSING
+    t.set("closing")
+    t.set("stopped")
+    assert client.press_direction("HUB1") is DoorState.OPENING
+
+
+async def test_press_direction_survives_a_resync_but_not_a_gap(session):
+    t = DoorSim()
+    client = await _ready(session, t)
+    t.set("opening")
+    t.set("stopped")
+    await client.async_get_devices()  # coordinator poll: list has no direction
+    assert client.press_direction("HUB1") is DoorState.CLOSING
+    client._handle_connect()  # reconnect: pushes may have been missed
+    assert client.press_direction("HUB1") is None
+    await asyncio.gather(*client._tasks)
+
+
+async def test_press_direction_is_only_for_a_stopped_door(session):
+    t = DoorSim()
+    client = await _ready(session, t)
+    t.set("opening")
+    assert client.press_direction("HUB1") is None
+    t.set("closing")
+    assert client.press_direction("HUB1") is None
+    t.set("open")
+    assert client.press_direction("HUB1") is None
+
+
+async def test_toggle_is_one_press(session):
+    for start, after in [
+        ("stopped", "opening"),  # stopped on the way down: goes up
+        ("closed", "opening"),
+        ("open", "closing"),
+        ("opening", "stopped"),
+    ]:
+        t = DoorSim(start, "closing" if start == "stopped" else start)
+        client = await _ready(session, t)
+        await client.async_toggle_door("HUB1")
+        assert _cmds(t) == [0], start
+        assert t.state == after, start
+
+
+async def test_a_gap_re_renders_entities(session):
+    """Forgetting the direction must reach Home Assistant (arrows change)."""
+    t = DoorSim()
+    client = await _ready(session, t)
+    t.set("opening")
+    t.set("stopped")
+    seen = []
+    client.on_update = seen.append
+    client._mark_stale()
+    assert seen and client.press_direction("HUB1") is None
+
+
+async def test_cover_position_greys_the_arrow_a_press_cannot_serve(session):
+    t = DoorSim()
+    client = await _ready(session, t)
+    assert client.cover_position("HUB1") == 0  # closed
+    t.set("opening")
+    assert client.cover_position("HUB1") is None
+    t.set("stopped")  # next press closes: grey "open" (100)
+    assert client.cover_position("HUB1") == 100
+    t.set("closing")
+    t.set("stopped")  # next press opens: grey "close" (0)
+    assert client.cover_position("HUB1") == 0
+    client._mark_stale()  # direction unknown: both arrows
+    assert client.cover_position("HUB1") == 50
+    t.set("open")
+    assert client.cover_position("HUB1") == 100
+
+
+async def test_toggle_waits_out_the_settle_after_a_stop(session, monkeypatch):
+    """A double-tap (stop, then reverse) must not press right after the stop."""
+    monkeypatch.setattr(const, "PRESS_SETTLE", 0.1)
+    t = DoorSim("stopped", "closing")
+    client = await _ready(session, t)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    await client.async_toggle_door("HUB1")
+    assert loop.time() - start >= 0.1
+    assert _cmds(t) == [0] and t.state == "opening"
+
+
+async def test_toggle_queued_behind_a_move_takes_over(session):
+    """A tap during a 3-press close supersedes it: the close stops pressing,
+    the toggle presses once on the state the close's press left."""
+    t = DoorSim("stopped", "closing", delay=0.05)
+    client = await _ready(session, t)
+    close = asyncio.create_task(client.async_close_door("HUB1"))
+    await asyncio.sleep(0.03)  # the close's first press is in flight
+    await client.async_toggle_door("HUB1")
+    await close
+    await asyncio.sleep(0.15)
+    assert _cmds(t) == [0, 0]  # close's press (opening), toggle's (stop)
+    assert t.state == "stopped"
+
+
+async def test_a_newer_command_drops_a_queued_toggle(session):
+    t = DoorSim("closed", delay=0.05)
+    client = await _ready(session, t)
+    first = asyncio.create_task(client.async_open_door("HUB1"))
+    await asyncio.sleep(0.01)
+    toggle = asyncio.create_task(client.async_toggle_door("HUB1"))
+    await asyncio.sleep(0.01)
+    await client.async_open_door("HUB1")  # newest: already opening, no press
+    await asyncio.gather(first, toggle)
+    await asyncio.sleep(0.15)
+    assert _cmds(t) == [0] and t.state == "opening"
+
+
+async def test_toggle_resyncs_a_stale_cache_first(session):
+    t = DoorSim("closed")
+    client = await _ready(session, t)
+    t.state = "opening"  # moved unseen
+    t.hubs = [{**HUB, "reported": {"mdev": {"door": 0}}}]
+    client._mark_stale()
+    await client.async_toggle_door("HUB1")
+    assert t.state == "stopped"  # pressed on the real (moving) door
+
+
+async def test_stop_during_toggle_settle_drops_the_toggle(session, monkeypatch):
+    """A stop sent while a toggle waits out the settle: nothing presses."""
+    monkeypatch.setattr(const, "PRESS_SETTLE", 0.2)
+    t = DoorSim("stopped", "closing")
+    client = await _ready(session, t)
+    toggle = asyncio.create_task(client.async_toggle_door("HUB1"))
+    await asyncio.sleep(0.05)
+    await client.async_stop_door("HUB1")
+    await toggle
+    assert _cmds(t) == [] and t.state == "stopped"

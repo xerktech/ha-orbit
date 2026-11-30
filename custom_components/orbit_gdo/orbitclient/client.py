@@ -227,8 +227,16 @@ class OrbitClient:
         task.add_done_callback(self._tasks.discard)
 
     def _mark_stale(self) -> None:
-        """Distrust cached state after a session gap: resync before a press."""
+        """Distrust cached state after a session gap: resync before a press.
+
+        The direction of travel is forgotten too: the door may have moved
+        while we weren't listening, so which way a press goes is unknown.
+        """
         self._synced = False
+        for device in self._devices.values():
+            device.last_motion = None
+            # Entities derive their arrows from the direction: re-render now.
+            self._notify(device)
 
     def _handle_connect(self) -> None:
         # After a (paho background) reconnect, resync so no push is missed.
@@ -279,6 +287,11 @@ class OrbitClient:
             except (KeyError, TypeError, ValueError) as err:
                 _LOGGER.warning("Skipping unparseable Orbit hub: %s", err)
                 continue
+            # A device list carries no direction of travel; keep what pushes
+            # showed (cleared by _mark_stale when there was a gap).
+            previous = self._devices.get(device.device_id)
+            if previous is not None and device.last_motion is None:
+                device.last_motion = previous.last_motion
             devices[device.device_id] = device
         self._devices = devices
         self._wake_waiters()
@@ -423,6 +436,61 @@ class OrbitClient:
             raise OrbitCommandError(
                 f"could not {what} the door in {const.MAX_PRESSES_PER_MOVE} presses"
             )
+
+    def press_direction(self, device_id: str) -> DoorState | None:
+        """Which way one press starts a STOPPED door, or None if unknown.
+
+        A stopped door reverses its last direction of travel.
+        """
+        device = self._devices.get(device_id)
+        if device is None or device.door_state is not DoorState.STOPPED:
+            return None
+        return {
+            DoorState.OPENING: DoorState.CLOSING,
+            DoorState.CLOSING: DoorState.OPENING,
+        }.get(device.last_motion)
+
+    def cover_position(self, device_id: str) -> int | None:
+        """The position the cover entity reports, chosen to grey its arrows.
+
+        The hub reports no real position, only closed/open/moving/stopped.
+        Home Assistant greys "open" at position 100 and "close" at 0 (it needs
+        a number: newer frontends treat a missing position as "not fully
+        open"). A stopped door reverses its last direction on the next press,
+        so the other arrow would first drive it the wrong way and is greyed:
+          - next press closes it: 100 - "open" greyed;
+          - next press opens it: 0 - "close" greyed;
+          - direction unknown (after a restart or a gap): 50 - both enabled,
+            and open/close move it there with several presses.
+        The cover's state stays "open" throughout; the Position sensor is the
+        truthful one. Moving or unknown: no position.
+        """
+        state = self._door_state(device_id)
+        if state is DoorState.STOPPED:
+            return {DoorState.CLOSING: 100, DoorState.OPENING: 0}.get(
+                self.press_direction(device_id), 50
+            )
+        return {DoorState.CLOSED: 0, DoorState.OPEN: 100}.get(state)
+
+    async def async_toggle_door(self, device_id: str) -> None:
+        """Press once, like the wall button; supersedes any open/close/stop."""
+        self._command_gen += 1
+        gen = self._command_gen
+        async with self._press_lock:
+            await self._async_fresh_state()
+            if gen != self._command_gen:
+                return
+            state = self._door_state(device_id)
+            if state is DoorState.STOPPED:
+                # The hub can miss a press that lands right after a stop.
+                await asyncio.sleep(const.PRESS_SETTLE)
+                if gen != self._command_gen:
+                    return
+                state = self._door_state(device_id)
+            if state is DoorState.UNKNOWN:
+                raise OrbitCommandError("the door's position is unknown")
+            await self.async_press_button(device_id)
+            await self._async_wait_for_result(device_id, state)
 
     async def async_open_door(self, device_id: str) -> None:
         """Open the door; no-op if already open/opening."""

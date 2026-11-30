@@ -76,12 +76,13 @@ def test_merge_sequence_tracks_motion():
     """Replays the real open -> stop -> close sequence from a capture."""
     d = OrbitDevice.from_dict(HUB)
     d = d.merged_with(_push(0))
-    assert d.door_state is DoorState.OPENING
+    assert (d.door_state, d.last_motion) == (DoorState.OPENING, DoorState.OPENING)
     d = d.merged_with(_push(2, autoclose=1))
     assert d.door_state is DoorState.STOPPED
     assert d.autoclose_enabled is True
+    assert d.last_motion is DoorState.OPENING  # kept while stopped
     d = d.merged_with(_push(3))
-    assert d.door_state is DoorState.CLOSING
+    assert d.last_motion is DoorState.CLOSING
     d = d.merged_with(_push(4))
     assert d.door_state is DoorState.CLOSED
     # Fields absent from the push are preserved.
