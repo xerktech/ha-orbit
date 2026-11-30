@@ -227,8 +227,14 @@ class OrbitClient:
         task.add_done_callback(self._tasks.discard)
 
     def _mark_stale(self) -> None:
-        """Distrust cached state after a session gap: resync before a press."""
+        """Distrust cached state after a session gap: resync before a press.
+
+        The direction of travel is forgotten too: the door may have moved
+        while we weren't listening, so which way a press goes is unknown.
+        """
         self._synced = False
+        for device in self._devices.values():
+            device.last_motion = None
 
     def _handle_connect(self) -> None:
         # After a (paho background) reconnect, resync so no push is missed.
@@ -279,6 +285,11 @@ class OrbitClient:
             except (KeyError, TypeError, ValueError) as err:
                 _LOGGER.warning("Skipping unparseable Orbit hub: %s", err)
                 continue
+            # A device list carries no direction of travel; keep what pushes
+            # showed (cleared by _mark_stale when there was a gap).
+            previous = self._devices.get(device.device_id)
+            if previous is not None and device.last_motion is None:
+                device.last_motion = previous.last_motion
             devices[device.device_id] = device
         self._devices = devices
         self._wake_waiters()
@@ -423,6 +434,19 @@ class OrbitClient:
             raise OrbitCommandError(
                 f"could not {what} the door in {const.MAX_PRESSES_PER_MOVE} presses"
             )
+
+    def press_direction(self, device_id: str) -> DoorState | None:
+        """Which way one press starts a STOPPED door, or None if unknown.
+
+        A stopped door reverses its last direction of travel.
+        """
+        device = self._devices.get(device_id)
+        if device is None or device.door_state is not DoorState.STOPPED:
+            return None
+        return {
+            DoorState.OPENING: DoorState.CLOSING,
+            DoorState.CLOSING: DoorState.OPENING,
+        }.get(device.last_motion)
 
     async def async_open_door(self, device_id: str) -> None:
         """Open the door; no-op if already open/opening."""

@@ -45,9 +45,6 @@ class OrbitCover(OrbitEntity, CoverEntity):
     """
 
     _attr_device_class = CoverDeviceClass.GARAGE
-    _attr_supported_features = (
-        CoverEntityFeature.OPEN | CoverEntityFeature.CLOSE | CoverEntityFeature.STOP
-    )
     _attr_name = None  # The device name is the cover name.
 
     def __init__(self, coordinator: OrbitDataUpdateCoordinator, device_id: str) -> None:
@@ -68,6 +65,25 @@ class OrbitCover(OrbitEntity, CoverEntity):
     @property
     def is_closing(self) -> bool:
         return bool(self.device and self.device.door_state is DoorState.CLOSING)
+
+    @property
+    def supported_features(self) -> CoverEntityFeature:
+        """Offer only the direction one press will move a stopped door.
+
+        The hub's single toggle reverses a stopped door's last direction, so
+        the other direction would first drive the door the wrong way. Home
+        Assistant has no "disabled" state for one arrow, so it is left out
+        (and hidden) until the door moves again. With the direction unknown
+        (after a restart or a gap), both stay and open/close drive the door
+        there with several presses.
+        """
+        features = CoverEntityFeature.STOP
+        direction = self.coordinator.client.press_direction(self._device_id)
+        if direction is not DoorState.CLOSING:
+            features |= CoverEntityFeature.OPEN
+        if direction is not DoorState.OPENING:
+            features |= CoverEntityFeature.CLOSE
+        return features
 
     @property
     def current_cover_position(self) -> int | None:

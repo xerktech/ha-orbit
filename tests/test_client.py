@@ -632,3 +632,28 @@ async def test_press_result_from_a_resync_wakes_the_wait(session):
     await client.async_get_devices()  # the coordinator's periodic poll
     await opening  # woken by the list, no timeout
     assert client.devices["HUB1"].door_state is DoorState.OPENING
+
+
+async def test_press_direction_of_a_stopped_door(session):
+    """Drives which arrow the cover offers: a stopped door reverses."""
+    t = DoorSim()
+    client = await _ready(session, t)
+    assert client.press_direction("HUB1") is None  # closed: not "stopped"
+    t.set("opening")
+    t.set("stopped")
+    assert client.press_direction("HUB1") is DoorState.CLOSING
+    t.set("closing")
+    t.set("stopped")
+    assert client.press_direction("HUB1") is DoorState.OPENING
+
+
+async def test_press_direction_survives_a_resync_but_not_a_gap(session):
+    t = DoorSim()
+    client = await _ready(session, t)
+    t.set("opening")
+    t.set("stopped")
+    await client.async_get_devices()  # coordinator poll: list has no direction
+    assert client.press_direction("HUB1") is DoorState.CLOSING
+    client._handle_connect()  # reconnect: pushes may have been missed
+    assert client.press_direction("HUB1") is None
+    await asyncio.gather(*client._tasks)
