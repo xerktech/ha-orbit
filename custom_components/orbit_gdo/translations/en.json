@@ -53,7 +53,7 @@
     },
     "sensor": {
       "door_position": {
-        "name": "Door position",
+        "name": "Position",
         "state": {
           "closed": "Closed",
           "open": "Open",

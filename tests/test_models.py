@@ -97,3 +97,10 @@ def test_merge_does_not_mutate_original():
 def test_door_sensor_status():
     hub = {**HUB, "reported": {"mdev": {"door": 4, "firstdoor": {"door": 4, "GS": 2}}}}
     assert OrbitDevice.from_dict(hub).door_sensor is DoorSensorStatus.LOW_BATTERY
+
+
+def test_hub_name_is_trimmed():
+    """A real hub was named "Garage Door " in the app."""
+    d = OrbitDevice.from_dict({**HUB, "hub_name": "Garage Door "})
+    assert d.name == "Garage Door"
+    assert d.merged_with({"hub_name": " Side Door "}).name == "Side Door"

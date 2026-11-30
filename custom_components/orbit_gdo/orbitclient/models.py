@@ -104,7 +104,10 @@ class OrbitDevice:
             raise KeyError("hub payload contained no hub_id")
         device = cls(
             device_id=str(hub_id),
-            name=str(data.get("hub_name") or data.get("location") or f"Orbit {hub_id}"),
+            # The app keeps whatever was typed, trailing spaces included.
+            name=str(
+                data.get("hub_name") or data.get("location") or f"Orbit {hub_id}"
+            ).strip(),
             model=data.get("type"),
             online=bool(data.get("online", True)),
             timezone=data.get("timezone_id") or data.get("timezone"),
@@ -117,7 +120,7 @@ class OrbitDevice:
         if "online" in update:
             merged.online = bool(update["online"])
         if update.get("hub_name"):
-            merged.name = str(update["hub_name"])
+            merged.name = str(update["hub_name"]).strip()
         return merged._apply_reported(update.get("reported"))
 
     def _apply_reported(self, reported: Any) -> OrbitDevice:
