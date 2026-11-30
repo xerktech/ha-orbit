@@ -119,21 +119,25 @@ class PahoMqttTransport:
         client.on_message = self._paho_on_message
         self._client = client
 
+        # Any failure here (refused CONNACK, timeout, cancellation) must stop
+        # paho: the caller never gets this transport, so nobody else could, and
+        # paho would otherwise keep reconnecting with these credentials forever.
         try:
-            await loop.run_in_executor(
-                None, client.connect, self._host, self._port, const.MQTT_KEEPALIVE
-            )
-        except OSError as err:
-            raise OrbitCannotConnect(f"MQTT connect failed: {err}") from err
-        client.loop_start()
-
-        try:
-            async with asyncio.timeout(const.DEFAULT_TIMEOUT):
-                await self._first_connect
-        except TimeoutError as err:
-            await self.async_disconnect()
-            raise OrbitCannotConnect("MQTT broker did not acknowledge connect") from err
-        except OrbitAuthError:
+            try:
+                await loop.run_in_executor(
+                    None, client.connect, self._host, self._port, const.MQTT_KEEPALIVE
+                )
+            except OSError as err:
+                raise OrbitCannotConnect(f"MQTT connect failed: {err}") from err
+            client.loop_start()
+            try:
+                async with asyncio.timeout(const.DEFAULT_TIMEOUT):
+                    await self._first_connect
+            except TimeoutError as err:
+                raise OrbitCannotConnect(
+                    "MQTT broker did not acknowledge connect"
+                ) from err
+        except BaseException:
             await self.async_disconnect()
             raise
 
@@ -170,11 +174,19 @@ class PahoMqttTransport:
             return
         for topic in self._topics:
             client.subscribe(topic, qos=1)
-        self._connected = True
         _LOGGER.debug("Orbit MQTT connected; subscribed to %s", self._topics)
+        if self._loop:
+            # Flip "connected" on the loop, in the same callback that tells the
+            # client, so no command can publish in between on pre-drop state.
+            self._loop.call_soon_threadsafe(self._loop_connected)
         self._resolve_first(None)
-        if self._loop and self._on_connect:
-            self._loop.call_soon_threadsafe(self._on_connect)
+
+    def _loop_connected(self) -> None:
+        if self._client is None:
+            return
+        self._connected = True
+        if self._on_connect:
+            self._on_connect()
 
     def _paho_on_disconnect(self, _client, _userdata, _flags, reason_code, _props=None):  # noqa: ANN001
         self._connected = False

@@ -75,6 +75,9 @@ class OrbitClient:
         self._connect_lock = asyncio.Lock()
         #: Strong refs to fire-and-forget resyncs so they aren't GC'd mid-flight.
         self._tasks: set[asyncio.Task[None]] = set()
+        #: False after any (re)connect until a full device list has arrived:
+        #: pushes may have been missed meanwhile, so door state is suspect.
+        self._synced = False
         self.on_update: DeviceCallback | None = None
 
     # ---- Properties -------------------------------------------------------
@@ -176,6 +179,7 @@ class OrbitClient:
                 if self._transport.is_connected:
                     return
                 await self._close_transport()
+            self._mark_stale()
             transport = self._transport_factory()
             await transport.async_connect(
                 username=self.acc_no,
@@ -204,16 +208,32 @@ class OrbitClient:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    def _mark_stale(self) -> None:
+        """Distrust cached state after a session gap.
+
+        ``last_motion`` is dropped too: the door may have been moved and
+        stopped while we weren't listening, so "reverse the last direction"
+        would be a guess. From STOPPED the cover then refuses until it sees
+        the door move again.
+        """
+        self._synced = False
+        for device in self._devices.values():
+            device.last_motion = None
+
     def _handle_connect(self) -> None:
-        # After a reconnect, resync the full list so no push is missed.
+        # After a (paho background) reconnect, resync so no push is missed.
         if self._devices:
+            self._mark_stale()
             self._spawn_refresh()
 
     async def _safe_refresh(self) -> None:
         try:
-            await self.async_get_devices()
+            devices = await self.async_get_devices()
         except OrbitError as err:
-            _LOGGER.debug("Resync after reconnect failed: %s", err)
+            _LOGGER.debug("Background resync failed: %s", err)
+            return
+        for device in list(devices.values()):
+            self._notify(device)
 
     # ---- Inbound ------------------------------------------------------------
 
@@ -290,7 +310,14 @@ class OrbitClient:
             finally:
                 self._pending_get = None
         self._replace_devices(hubs, notify=False)
+        self._synced = True
         return self._devices
+
+    async def _async_fresh_state(self) -> None:
+        """Make sure door state is current before deciding on a press."""
+        await self.async_connect()
+        if not self._synced:
+            await self.async_get_devices()
 
     async def async_send_ctrl(self, device_id: str, cmd: int) -> None:
         """Publish a raw ``ctrlgdo`` command for a hub."""
@@ -341,6 +368,7 @@ class OrbitClient:
         return None
 
     async def _async_move(self, device_id: str, target: DoorState) -> None:
+        await self._async_fresh_state()
         device = self._devices.get(device_id)
         state = device.door_state if device else DoorState.UNKNOWN
         done = (
@@ -370,6 +398,7 @@ class OrbitClient:
 
     async def async_stop_door(self, device_id: str) -> None:
         """Stop a moving door; no-op otherwise."""
+        await self._async_fresh_state()
         device = self._devices.get(device_id)
         if device and device.door_state in (DoorState.OPENING, DoorState.CLOSING):
             await self.async_press_button(device_id)

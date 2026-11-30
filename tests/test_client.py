@@ -183,7 +183,11 @@ async def _ready(session, t):
 
 
 def _cmds(t):
-    return [p["data"]["desired"]["mdev"]["ctrlgdo"]["cmd"] for _, p in t.published]
+    return [
+        p["data"]["desired"]["mdev"]["ctrlgdo"]["cmd"]
+        for topic, p in t.published
+        if topic.endswith("/desire")
+    ]
 
 
 async def test_push_updates_and_notifies(session):
@@ -322,3 +326,80 @@ async def test_unknown_hub_push_resyncs_with_tracked_task(session):
     await asyncio.gather(*client._tasks)
     assert t.published == [(f"skylink/things/client/{ACC}/get", {})]
     assert not client._tasks
+
+
+def _two_sessions(session, second_hubs):
+    first, second = FakeTransport(), FakeTransport(second_hubs)
+    transports = iter([first, second])
+    client = OrbitClient(
+        "u", "pw", session=session, transport_factory=lambda: next(transports)
+    )
+    return client, first, second
+
+
+async def test_command_after_drop_decides_on_fresh_state(session):
+    """Door opened elsewhere during a drop: "open" must not press (it'd close)."""
+    client, first, second = _two_sessions(
+        session, [{**HUB, "reported": {"mdev": {"door": 1}}}]
+    )
+    with aioresponses() as m:
+        _login_ok(m)
+        await client.async_get_devices()
+    assert client.devices["HUB1"].door_state is DoorState.CLOSED
+    first.connected = False
+    await client.async_open_door("HUB1")
+    assert _cmds(second) == []  # resynced to OPEN -> nothing to do
+    assert [t for t, _ in second.published] == [f"skylink/things/client/{ACC}/get"]
+
+
+async def test_stop_after_drop_does_not_start_a_stopped_door(session):
+    client, first, second = _two_sessions(
+        session, [{**HUB, "reported": {"mdev": {"door": 2}}}]
+    )
+    with aioresponses() as m:
+        _login_ok(m)
+        await client.async_get_devices()
+    first.push({"hub_id": "HUB1", "reported": {"mdev": {"door": 0}}})  # opening
+    first.connected = False
+    await client.async_stop_door("HUB1")
+    assert _cmds(second) == []  # actually stopped already
+
+
+async def test_reconnect_forgets_direction_of_travel(session):
+    """Motion may have been missed while offline: from STOPPED, refuse."""
+    client, first, second = _two_sessions(
+        session, [{**HUB, "reported": {"mdev": {"door": 2}}}]
+    )
+    with aioresponses() as m:
+        _login_ok(m)
+        await client.async_get_devices()
+    first.push({"hub_id": "HUB1", "reported": {"mdev": {"door": 0}}})
+    first.push({"hub_id": "HUB1", "reported": {"mdev": {"door": 2}}})
+    first.connected = False
+    with pytest.raises(OrbitCommandError):
+        await client.async_close_door("HUB1")
+    assert _cmds(second) == []
+
+
+async def test_background_resync_notifies(session):
+    t = FakeTransport()
+    client = await _ready(session, t)
+    seen = []
+    client.on_update = seen.append
+    t.hubs = [{**HUB, "reported": {"mdev": {"door": 1}}}]
+    client._handle_connect()  # what paho triggers after a background reconnect
+    await asyncio.gather(*client._tasks)
+    assert [d.door_state for d in seen] == [DoorState.OPEN]
+
+
+async def test_disconnect_cancels_resync(session):
+    t = FakeTransport(answer_get=False)
+    client = await _ready(session, FakeTransport())
+    client._transport = t
+    t.connected = True
+    client._spawn_refresh()
+    (task,) = client._tasks
+    await asyncio.sleep(0)
+    await client.async_disconnect()
+    await asyncio.sleep(0)
+    assert task.cancelled()
