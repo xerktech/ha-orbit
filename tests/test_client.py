@@ -129,6 +129,17 @@ class DoorSim(FakeTransport):
         self._report()
 
 
+#: Read before the fixture below shrinks it for the simulated hub.
+REAL_PRESS_RESPONSE_TIMEOUT = const.PRESS_RESPONSE_TIMEOUT
+
+
+def test_press_timeout_outlasts_the_pre_close_warning():
+    """Real hub: a press that starts the door closing is reported up to ~11.5s
+    later (the opener's pre-close warning). A shorter timeout abandons a
+    multi-press open halfway and leaves the door closing (seen 2026-11-30)."""
+    assert REAL_PRESS_RESPONSE_TIMEOUT >= 20
+
+
 @pytest.fixture(autouse=True)
 def _fast_presses(monkeypatch):
     monkeypatch.setattr(const, "PRESS_SETTLE", 0.01)
