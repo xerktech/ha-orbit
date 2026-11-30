@@ -73,6 +73,47 @@ class FakeTransport:
         )
 
 
+class DoorSim(FakeTransport):
+    """FakeTransport whose hub behaves like the real opener's single toggle.
+
+    Observed on hardware: CLOSED -> OPENING, OPEN -> CLOSING, a moving door
+    stops, and a stopped door reverses its last direction of travel. Each
+    press is answered with a state push, as the hub does (~1s on hardware).
+    """
+
+    CODES = {"opening": 0, "open": 1, "stopped": 2, "closing": 3, "closed": 4}
+
+    def __init__(self, state="closed", last=None, *, responsive=True):
+        super().__init__([{**HUB, "reported": {"mdev": {"door": self.CODES[state]}}}])
+        self.state, self.last, self.responsive = state, last, responsive
+
+    async def async_publish(self, topic, payload):
+        await super().async_publish(topic, payload)
+        if not topic.endswith("/desire") or not self.responsive:
+            return
+        if json.loads(payload)["data"]["desired"]["mdev"]["ctrlgdo"]["cmd"] != 0:
+            return
+        if self.state in ("opening", "closing"):
+            self.last, self.state = self.state, "stopped"
+        elif self.state == "stopped":
+            self.state = "closing" if self.last == "opening" else "opening"
+        else:
+            self.state = "opening" if self.state == "closed" else "closing"
+        if self.state != "stopped":
+            self.last = self.state
+        update = {
+            "hub_id": "HUB1",
+            "reported": {"mdev": {"door": self.CODES[self.state]}},
+        }
+        asyncio.get_running_loop().call_soon(self.push, update)
+
+
+@pytest.fixture(autouse=True)
+def _fast_presses(monkeypatch):
+    monkeypatch.setattr(const, "PRESS_SETTLE", 0)
+    monkeypatch.setattr(const, "PRESS_RESPONSE_TIMEOUT", 0.2)
+
+
 def _login_ok(m):
     m.post(
         API,
@@ -201,7 +242,7 @@ async def test_push_updates_and_notifies(session):
 
 
 async def test_command_payload_shape(session):
-    t = FakeTransport()
+    t = DoorSim()
     client = await _ready(session, t)
     await client.async_open_door("HUB1")
     ((topic, payload),) = t.published
@@ -209,50 +250,82 @@ async def test_command_payload_shape(session):
     assert payload["data"]["hub_id"] == "HUB1"
     ctrl = payload["data"]["desired"]["mdev"]["ctrlgdo"]
     assert ctrl["cmd"] == const.CTRL_PRESS and ctrl["ts"].isdigit()
+    assert client.devices["HUB1"].door_state is DoorState.OPENING
 
 
 async def test_open_close_are_idempotent(session):
-    t = FakeTransport()
+    t = DoorSim()
     client = await _ready(session, t)
     await client.async_close_door("HUB1")  # already closed
     assert t.published == []
+    t.state = "open"
     t.push({"hub_id": "HUB1", "reported": {"mdev": {"door": 1}}})
     await client.async_open_door("HUB1")  # already open
     assert t.published == []
     await client.async_close_door("HUB1")
-    assert _cmds(t) == [0]
+    assert _cmds(t) == [0] and t.state == "closing"
 
 
-async def test_stopped_door_direction(session):
-    """Real hardware: from STOPPED a press reverses the last direction."""
-    t = FakeTransport()
+@pytest.mark.parametrize(
+    ("state", "last", "action", "presses", "final"),
+    [
+        # The reported bug: stopped while closing, then "close" was refused.
+        ("stopped", "closing", "close", 3, "closing"),  # reopens, stops, closes
+        ("stopped", "closing", "open", 1, "opening"),
+        ("stopped", "opening", "open", 3, "opening"),
+        ("stopped", "opening", "close", 1, "closing"),
+        ("opening", "opening", "close", 2, "closing"),  # stop, then reverse
+        ("closing", "closing", "open", 2, "opening"),
+        ("closed", None, "open", 1, "opening"),
+        ("open", None, "close", 1, "closing"),
+    ],
+)
+async def test_move_reaches_target_from_any_state(
+    session, state, last, action, presses, final
+):
+    t = DoorSim(state, last)
     client = await _ready(session, t)
-    t.push({"hub_id": "HUB1", "reported": {"mdev": {"door": 0}}})  # opening
-    t.push({"hub_id": "HUB1", "reported": {"mdev": {"door": 2}}})  # stopped
-    with pytest.raises(OrbitCommandError):
-        await client.async_open_door("HUB1")  # a press would CLOSE it
-    assert t.published == []
-    await client.async_close_door("HUB1")
-    assert _cmds(t) == [0]
+    await getattr(client, f"async_{action}_door")("HUB1")
+    assert _cmds(t) == [0] * presses
+    assert t.state == final
+    assert client.devices["HUB1"].door_state.value == final
 
 
-async def test_stopped_with_unknown_direction_refuses(session):
-    t = FakeTransport(hubs=[{**HUB, "reported": {"mdev": {"door": 2}}}])
-    client = await _ready(session, t)
-    for action in (client.async_open_door, client.async_close_door):
-        with pytest.raises(OrbitCommandError):
-            await action("HUB1")
-    assert t.published == []
-
-
-async def test_opening_cannot_be_closed_without_stop(session):
-    t = FakeTransport()
-    client = await _ready(session, t)
-    t.push({"hub_id": "HUB1", "reported": {"mdev": {"door": 0}}})
-    with pytest.raises(OrbitCommandError):
+async def test_move_from_stopped_needs_no_known_direction(session):
+    """After a restart the last direction is unknown; observe instead of guess."""
+    for last in ("opening", "closing"):
+        t = DoorSim("stopped", last)
+        client = await _ready(session, t)
         await client.async_close_door("HUB1")
+        assert t.state == "closing"
+
+
+async def test_unresponsive_hub_fails_after_one_press(session):
+    t = DoorSim("stopped", "closing", responsive=False)
+    client = await _ready(session, t)
+    with pytest.raises(OrbitCommandError, match="did not respond"):
+        await client.async_close_door("HUB1")
+    assert _cmds(t) == [0]  # never presses blind
+
+
+async def test_unknown_door_state_refuses(session):
+    t = FakeTransport(hubs=[{**HUB, "reported": {"mdev": {"door": 7}}}])
+    client = await _ready(session, t)
+    with pytest.raises(OrbitCommandError, match="unknown"):
+        await client.async_close_door("HUB1")
+    assert t.published == []
+
+
+async def test_stop_cancels_a_move_in_progress(session):
+    t = DoorSim("stopped", "closing", responsive=False)
+    client = await _ready(session, t)
+    move = asyncio.create_task(client.async_close_door("HUB1"))
+    await asyncio.sleep(0.05)  # first press sent, waiting for the hub
+    t.push({"hub_id": "HUB1", "reported": {"mdev": {"door": 0}}})  # door opening
     await client.async_stop_door("HUB1")
-    assert _cmds(t) == [0]
+    with pytest.raises(asyncio.CancelledError):
+        await move
+    assert _cmds(t) == [0, 0]  # the move's press, then stop's; nothing after
 
 
 async def test_stop_is_noop_when_idle(session):
@@ -268,15 +341,6 @@ async def test_light_on_off(session):
     await client.async_set_light("HUB1", True)
     await client.async_set_light("HUB1", False)
     assert _cmds(t) == [3, 4]  # 4 = off confirmed on hardware
-
-
-async def test_last_motion_survives_full_resync(session):
-    t = FakeTransport()
-    client = await _ready(session, t)
-    t.push({"hub_id": "HUB1", "reported": {"mdev": {"door": 0}}})
-    t.hubs = [{**HUB, "reported": {"mdev": {"door": 2}}}]
-    await client.async_get_devices()
-    assert client.devices["HUB1"].last_motion is DoorState.OPENING
 
 
 # ---- Reconnect ----------------------------------------------------------------
@@ -363,22 +427,6 @@ async def test_stop_after_drop_does_not_start_a_stopped_door(session):
     first.connected = False
     await client.async_stop_door("HUB1")
     assert _cmds(second) == []  # actually stopped already
-
-
-async def test_reconnect_forgets_direction_of_travel(session):
-    """Motion may have been missed while offline: from STOPPED, refuse."""
-    client, first, second = _two_sessions(
-        session, [{**HUB, "reported": {"mdev": {"door": 2}}}]
-    )
-    with aioresponses() as m:
-        _login_ok(m)
-        await client.async_get_devices()
-    first.push({"hub_id": "HUB1", "reported": {"mdev": {"door": 0}}})
-    first.push({"hub_id": "HUB1", "reported": {"mdev": {"door": 2}}})
-    first.connected = False
-    with pytest.raises(OrbitCommandError):
-        await client.async_close_door("HUB1")
-    assert _cmds(second) == []
 
 
 async def test_background_resync_notifies(session):

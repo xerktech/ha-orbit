@@ -78,6 +78,11 @@ class OrbitClient:
         #: False after any (re)connect until a full device list has arrived:
         #: pushes may have been missed meanwhile, so door state is suspect.
         self._synced = False
+        #: Replaced (after being set) on every device update; door moves wait on it.
+        self._changed = asyncio.Event()
+        #: One door move at a time: a move is several presses watched in sequence.
+        self._move_lock = asyncio.Lock()
+        self._move_task: asyncio.Task[Any] | None = None
         self.on_update: DeviceCallback | None = None
 
     # ---- Properties -------------------------------------------------------
@@ -209,16 +214,8 @@ class OrbitClient:
         task.add_done_callback(self._tasks.discard)
 
     def _mark_stale(self) -> None:
-        """Distrust cached state after a session gap.
-
-        ``last_motion`` is dropped too: the door may have been moved and
-        stopped while we weren't listening, so "reverse the last direction"
-        would be a guess. From STOPPED the cover then refuses until it sees
-        the door move again.
-        """
+        """Distrust cached state after a session gap: resync before a press."""
         self._synced = False
-        for device in self._devices.values():
-            device.last_motion = None
 
     def _handle_connect(self) -> None:
         # After a (paho background) reconnect, resync so no push is missed.
@@ -269,11 +266,9 @@ class OrbitClient:
             except (KeyError, TypeError, ValueError) as err:
                 _LOGGER.warning("Skipping unparseable Orbit hub: %s", err)
                 continue
-            previous = self._devices.get(device.device_id)
-            if previous is not None and device.last_motion is None:
-                device.last_motion = previous.last_motion
             devices[device.device_id] = device
         self._devices = devices
+        self._wake_waiters()
         if notify:
             for device in devices.values():
                 self._notify(device)
@@ -289,7 +284,12 @@ class OrbitClient:
         self._devices[updated.device_id] = updated
         self._notify(updated)
 
+    def _wake_waiters(self) -> None:
+        changed, self._changed = self._changed, asyncio.Event()
+        changed.set()
+
     def _notify(self, device: OrbitDevice) -> None:
+        self._wake_waiters()
         if self.on_update is not None:
             self.on_update(device)
 
@@ -346,47 +346,64 @@ class OrbitClient:
         """Equivalent to pressing the wall button (toggle)."""
         await self.async_send_ctrl(device_id, const.CTRL_PRESS)
 
-    def press_would_move(self, device_id: str) -> DoorState | None:
-        """Predict the motion one button press starts, or None if unknowable.
-
-        Observed: CLOSED -> OPENING, OPEN -> CLOSING, a moving door stops, and
-        from STOPPED the door reverses its last direction of travel.
-        """
+    def _door_state(self, device_id: str) -> DoorState:
         device = self._devices.get(device_id)
-        if device is None:
-            return None
-        state = device.door_state
-        if state is DoorState.CLOSED:
-            return DoorState.OPENING
-        if state is DoorState.OPEN:
-            return DoorState.CLOSING
-        if state is DoorState.STOPPED:
-            if device.last_motion is DoorState.OPENING:
-                return DoorState.CLOSING
-            if device.last_motion is DoorState.CLOSING:
-                return DoorState.OPENING
-        return None
+        return device.door_state if device else DoorState.UNKNOWN
+
+    async def _async_wait_for_change(self, device_id: str, old: DoorState) -> DoorState:
+        """Wait for the hub to report a door state other than ``old``."""
+        try:
+            async with asyncio.timeout(const.PRESS_RESPONSE_TIMEOUT):
+                while (state := self._door_state(device_id)) is old:
+                    await self._changed.wait()
+        except TimeoutError as err:
+            raise OrbitCommandError(
+                f"the door did not respond to a button press (still {old.value})"
+            ) from err
+        return state
 
     async def _async_move(self, device_id: str, target: DoorState) -> None:
-        await self._async_fresh_state()
-        device = self._devices.get(device_id)
-        state = device.door_state if device else DoorState.UNKNOWN
+        """Press the toggle until the door travels toward ``target``.
+
+        The hub has one toggle: CLOSED/OPEN start the door, a moving door
+        stops, and a stopped door reverses its last direction. So a door
+        stopped part-way, or moving the wrong way, can need up to three
+        presses (one of which briefly moves it the wrong way, exactly as the
+        wall button would). Each press waits for the hub to report the result,
+        so no press is ever made on a guess.
+        """
         done = (
             (DoorState.OPEN, DoorState.OPENING)
             if target is DoorState.OPENING
             else (DoorState.CLOSED, DoorState.CLOSING)
         )
-        if state in done:
-            return
-        if self.press_would_move(device_id) is target:
+        async with self._move_lock:
+            self._move_task = asyncio.current_task()
+            try:
+                await self._async_press_toward(device_id, done, target)
+            finally:
+                self._move_task = None
+
+    async def _async_press_toward(
+        self, device_id: str, done: tuple[DoorState, ...], target: DoorState
+    ) -> None:
+        await self._async_fresh_state()
+        for _ in range(const.MAX_PRESSES_PER_MOVE):
+            state = self._door_state(device_id)
+            if state in done:
+                return
+            if state is DoorState.UNKNOWN:
+                raise OrbitCommandError("the door's position is unknown")
+            if state is DoorState.STOPPED:
+                # The hub can miss a press that lands right after a stop.
+                await asyncio.sleep(const.PRESS_SETTLE)
             await self.async_press_button(device_id)
-            return
-        # A press would stop or reverse the door the wrong way. Never guess
-        # with a garage door: the caller can stop it first and retry.
-        raise OrbitCommandError(
-            f"a button press would not {'open' if target is DoorState.OPENING else 'close'}"
-            f" the door from its current state ({state.value})"
-        )
+            await self._async_wait_for_change(device_id, state)
+        if self._door_state(device_id) not in done:
+            raise OrbitCommandError(
+                f"the door did not start {target.value} after "
+                f"{const.MAX_PRESSES_PER_MOVE} button presses"
+            )
 
     async def async_open_door(self, device_id: str) -> None:
         """Open the door; no-op if already open/opening."""
@@ -397,7 +414,14 @@ class OrbitClient:
         await self._async_move(device_id, DoorState.CLOSING)
 
     async def async_stop_door(self, device_id: str) -> None:
-        """Stop a moving door; no-op otherwise."""
+        """Stop a moving door; no-op otherwise.
+
+        Cancels an open/close still pressing its way toward a target first,
+        so it can't press again after the stop.
+        """
+        move = self._move_task
+        if move is not None and move is not asyncio.current_task():
+            move.cancel()
         await self._async_fresh_state()
         device = self._devices.get(device_id)
         if device and device.door_state in (DoorState.OPENING, DoorState.CLOSING):

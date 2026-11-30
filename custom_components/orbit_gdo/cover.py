@@ -17,7 +17,9 @@ from .coordinator import OrbitConfigEntry, OrbitDataUpdateCoordinator
 from .entity import OrbitEntity, OrbitPresence, async_add_entities_when_present
 from .orbitclient import DoorState, OrbitError
 
-PARALLEL_UPDATES = 1
+# Unlimited: an open/close can take several watched presses (orbitclient
+# serialises moves itself), and stop must not queue behind one; it cancels it.
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(
@@ -66,6 +68,21 @@ class OrbitCover(OrbitEntity, CoverEntity):
     @property
     def is_closing(self) -> bool:
         return bool(self.device and self.device.door_state is DoorState.CLOSING)
+
+    @property
+    def current_cover_position(self) -> int | None:
+        """0/100 at the ends; 50 for a door stopped part-way (real position unknown).
+
+        Without a position, Home Assistant treats any not-closed door as fully
+        open and disables "open" - so a door stopped part-way could only be
+        closed. Reporting it as part-way enables both directions.
+        """
+        device = self.device
+        if device is None:
+            return None
+        return {DoorState.CLOSED: 0, DoorState.OPEN: 100, DoorState.STOPPED: 50}.get(
+            device.door_state
+        )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
