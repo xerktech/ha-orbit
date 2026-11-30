@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.core import callback
@@ -14,6 +15,14 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN, MANUFACTURER
 from .coordinator import OrbitConfigEntry, OrbitDataUpdateCoordinator
 from .orbitclient import OrbitDevice
+
+
+@dataclass(frozen=True, kw_only=True)
+class OrbitPresence:
+    """Minimal description for platforms that need no entity description."""
+
+    key: str
+    exists_fn: Callable[[OrbitDevice], bool]
 
 
 def async_add_entities_when_present(

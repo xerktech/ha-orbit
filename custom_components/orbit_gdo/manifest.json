@@ -1,12 +1,12 @@
 {
   "domain": "orbit_gdo",
   "name": "Orbit Garage Door Opener (Skylink)",
-  "codeowners": ["@joesilva101"],
+  "codeowners": ["@xerhab"],
   "config_flow": true,
-  "documentation": "https://github.com/joesilva101/ha-orbit",
+  "documentation": "https://github.com/xerktech/ha-orbit",
   "integration_type": "hub",
   "iot_class": "cloud_push",
-  "issue_tracker": "https://github.com/joesilva101/ha-orbit/issues",
+  "issue_tracker": "https://github.com/xerktech/ha-orbit/issues",
   "loggers": ["custom_components.orbit_gdo"],
   "requirements": ["paho-mqtt>=2.0.0"],
   "version": "0.2.0"

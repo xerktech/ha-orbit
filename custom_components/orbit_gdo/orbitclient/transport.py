@@ -50,8 +50,13 @@ def build_default_transport() -> MqttTransport:
 
 
 def _build_ssl_context() -> ssl.SSLContext:
-    """TLS context trusting only the bundled chain (blocking: reads a file)."""
-    ctx = ssl.create_default_context(cafile=str(const.CA_BUNDLE))
+    """TLS context: system roots plus the bundled chain (blocking: reads files).
+
+    The bundle only supplies the intermediate the broker fails to send; keeping
+    the system roots means a future re-issue under another CA still verifies.
+    """
+    ctx = ssl.create_default_context()
+    ctx.load_verify_locations(cafile=str(const.CA_BUNDLE))
     return ctx
 
 

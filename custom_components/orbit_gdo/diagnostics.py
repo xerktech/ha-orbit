@@ -12,7 +12,17 @@ from homeassistant.core import HomeAssistant
 from .const import CONF_EMAIL
 from .coordinator import OrbitConfigEntry
 
-TO_REDACT = {CONF_EMAIL, CONF_PASSWORD, "wifi_ssid", "ssid", "acc_no", "unique_id"}
+TO_REDACT = {
+    CONF_EMAIL,
+    CONF_PASSWORD,
+    "acc_no",
+    "device_id",
+    "hub_id",
+    "ssid",
+    "timezone",
+    "unique_id",
+    "wifi_ssid",
+}
 
 
 async def async_get_config_entry_diagnostics(

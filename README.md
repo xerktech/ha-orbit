@@ -4,10 +4,6 @@ A custom Home Assistant integration (installable through the Marketplace, former
 HACS) for **Skylink Orbit** Wi‑Fi garage door openers controlled by the
 **Orbit Home** app (`com.mtqqdemo.skylink`).
 
-Forked from [xerktech/ha-orbit](https://github.com/xerktech/ha-orbit), whose
-integration scaffold used placeholder endpoints; this fork implements the real
-protocol.
-
 > **Not** the same as `bhyve-home-assistant` / `com.orbit.orbitsmarthome`, which
 > are *Orbit Irrigation's* B‑hyve sprinklers — a different company that happens
 > to share the name "Orbit".
@@ -47,7 +43,7 @@ first, or use the **Door button** entity.
 
 ## Installation (Marketplace)
 
-1. In the Marketplace, add `https://github.com/joesilva101/ha-orbit` as a
+1. In the Marketplace, add `https://github.com/xerktech/ha-orbit` as a
    **custom repository**, category **Integration**.
 2. Install **Orbit Garage Door Opener (Skylink)**, then restart Home Assistant.
 3. **Settings → Devices & Services → Add Integration → Orbit** and sign in with

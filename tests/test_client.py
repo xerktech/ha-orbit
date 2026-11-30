@@ -273,3 +273,52 @@ async def test_last_motion_survives_full_resync(session):
     t.hubs = [{**HUB, "reported": {"mdev": {"door": 2}}}]
     await client.async_get_devices()
     assert client.devices["HUB1"].last_motion is DoorState.OPENING
+
+
+# ---- Reconnect ----------------------------------------------------------------
+
+
+async def test_dropped_session_is_replaced(session):
+    """A dead MQTT session is swapped for a fresh one on the next request."""
+    first, second = FakeTransport(), FakeTransport()
+    transports = iter([first, second])
+    with aioresponses() as m:
+        _login_ok(m)
+        client = OrbitClient(
+            "u", "pw", session=session, transport_factory=lambda: next(transports)
+        )
+        await client.async_get_devices()
+    first.connected = False  # e.g. paho gave up after the broker refused auth
+    await client.async_get_devices()
+    assert second.published == [(f"skylink/things/client/{ACC}/get", {})]
+    assert client.is_connected
+
+
+async def test_refused_reconnect_surfaces_auth_error(session):
+    """Credentials revoked while running -> OrbitAuthError (HA starts reauth)."""
+
+    class RefusingTransport(FakeTransport):
+        async def async_connect(self, **kwargs):
+            raise OrbitAuthError("MQTT login refused: Not authorized")
+
+    first = FakeTransport()
+    transports = iter([first, RefusingTransport()])
+    with aioresponses() as m:
+        _login_ok(m)
+        client = OrbitClient(
+            "u", "pw", session=session, transport_factory=lambda: next(transports)
+        )
+        await client.async_get_devices()
+    first.connected = False
+    with pytest.raises(OrbitAuthError):
+        await client.async_get_devices()
+
+
+async def test_unknown_hub_push_resyncs_with_tracked_task(session):
+    t = FakeTransport()
+    client = await _ready(session, t)
+    t.push({"hub_id": "NEW", "reported": {"mdev": {"door": 4}}})
+    assert len(client._tasks) == 1
+    await asyncio.gather(*client._tasks)
+    assert t.published == [(f"skylink/things/client/{ACC}/get", {})]
+    assert not client._tasks

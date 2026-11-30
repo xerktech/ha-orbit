@@ -14,7 +14,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import OrbitConfigEntry, OrbitDataUpdateCoordinator
-from .entity import OrbitEntity
+from .entity import OrbitEntity, OrbitPresence, async_add_entities_when_present
 from .orbitclient import DoorState, OrbitError
 
 PARALLEL_UPDATES = 1
@@ -25,10 +25,12 @@ async def async_setup_entry(
     entry: OrbitConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up one cover per Orbit hub."""
-    coordinator = entry.runtime_data
-    async_add_entities(
-        OrbitCover(coordinator, device_id) for device_id in coordinator.data
+    """Set up one cover per Orbit hub, including hubs added to the account later."""
+    async_add_entities_when_present(
+        entry,
+        async_add_entities,
+        (OrbitPresence(key="door", exists_fn=lambda _device: True),),
+        lambda coordinator, device_id, _desc: OrbitCover(coordinator, device_id),
     )
 
 

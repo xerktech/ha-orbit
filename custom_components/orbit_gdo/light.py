@@ -17,7 +17,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from .coordinator import OrbitConfigEntry, OrbitDataUpdateCoordinator
-from .entity import OrbitEntity
+from .entity import OrbitEntity, OrbitPresence, async_add_entities_when_present
 from .orbitclient import OrbitError
 
 PARALLEL_UPDATES = 1
@@ -28,11 +28,11 @@ async def async_setup_entry(
     entry: OrbitConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    coordinator = entry.runtime_data
-    async_add_entities(
-        OrbitLight(coordinator, device_id)
-        for device_id, device in coordinator.data.items()
-        if device.has_light
+    async_add_entities_when_present(
+        entry,
+        async_add_entities,
+        (OrbitPresence(key="light", exists_fn=lambda device: device.has_light),),
+        lambda coordinator, device_id, _desc: OrbitLight(coordinator, device_id),
     )
 
 

@@ -72,6 +72,9 @@ class OrbitClient:
         self._devices: dict[str, OrbitDevice] = {}
         self._pending_get: asyncio.Future[list[dict[str, Any]]] | None = None
         self._get_lock = asyncio.Lock()
+        self._connect_lock = asyncio.Lock()
+        #: Strong refs to fire-and-forget resyncs so they aren't GC'd mid-flight.
+        self._tasks: set[asyncio.Task[None]] = set()
         self.on_update: DeviceCallback | None = None
 
     # ---- Properties -------------------------------------------------------
@@ -159,33 +162,52 @@ class OrbitClient:
         return template.format(acc_no=self.acc_no)
 
     async def async_connect(self) -> None:
-        """Log in (if needed) and open the MQTT session."""
-        if self.account is None:
-            await self.async_login()
-        if self._transport is not None:
-            return
-        transport = self._transport_factory()
-        await transport.async_connect(
-            username=self.acc_no,
-            password=self._password,
-            topics=[
-                self._topic(const.TOPIC_GET_RESULT),
-                self._topic(const.TOPIC_UPDATE_RESULT),
-            ],
-            on_message=self._handle_message,
-            on_connect=self._handle_connect,
-        )
-        self._transport = transport
+        """Log in (if needed) and open the MQTT session.
+
+        A session that has dropped is replaced with a fresh one rather than
+        waiting on paho's background reconnect: paho gives up for good when the
+        broker refuses the credentials, and a fresh connect surfaces that as
+        :class:`OrbitAuthError` (so Home Assistant can start reauth).
+        """
+        async with self._connect_lock:
+            if self.account is None:
+                await self.async_login()
+            if self._transport is not None:
+                if self._transport.is_connected:
+                    return
+                await self._close_transport()
+            transport = self._transport_factory()
+            await transport.async_connect(
+                username=self.acc_no,
+                password=self._password,
+                topics=[
+                    self._topic(const.TOPIC_GET_RESULT),
+                    self._topic(const.TOPIC_UPDATE_RESULT),
+                ],
+                on_message=self._handle_message,
+                on_connect=self._handle_connect,
+            )
+            self._transport = transport
 
     async def async_disconnect(self) -> None:
+        for task in self._tasks:
+            task.cancel()
+        await self._close_transport()
+
+    async def _close_transport(self) -> None:
         transport, self._transport = self._transport, None
         if transport is not None:
             await transport.async_disconnect()
 
+    def _spawn_refresh(self) -> None:
+        task = asyncio.get_running_loop().create_task(self._safe_refresh())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
     def _handle_connect(self) -> None:
         # After a reconnect, resync the full list so no push is missed.
         if self._devices:
-            asyncio.ensure_future(self._safe_refresh())
+            self._spawn_refresh()
 
     async def _safe_refresh(self) -> None:
         try:
@@ -241,7 +263,7 @@ class OrbitClient:
         existing = self._devices.get(str(hub_id)) if hub_id else None
         if existing is None:
             _LOGGER.debug("Push for unknown hub %s; requesting full list", hub_id)
-            asyncio.ensure_future(self._safe_refresh())
+            self._spawn_refresh()
             return
         updated = existing.merged_with(data)
         self._devices[updated.device_id] = updated
