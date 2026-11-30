@@ -1,0 +1,67 @@
+name: pr
+
+# PR CI, following xerktech/pipelines' conventions (docs/usage.md "pr.yml"). This repo is public,
+# and public repos can't call the private pipelines repo, so the steps live here.
+#   - One job on one VM (pipelines' consolidation rule: none of this needs its own VM).
+#   - The job's name is `pr / gate`, the check every xerktech repo's main ruleset requires.
+#     Don't rename it, and don't add a paths filter or an `if:`: a required check that never
+#     reports blocks the PR.
+#   - GitHub-hosted runners only: fork PRs run here (after a maintainer approves them).
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: pr / gate
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # Claude Code warns and follows instructions less closely past 40,000 characters per file.
+      - name: Every instruction file is under 40,000 characters
+        run: |
+          fail=0
+          while IFS= read -r -d '' f; do
+            n=$(wc -m < "$f")
+            echo "$n $f"
+            if [ "$n" -ge 40000 ]; then echo "::error file=$f::$n characters (limit 40000)"; fail=1; fi
+          done < <(find . -path ./.git -prune -o \( -name CLAUDE.md -o -name CLAUDE.local.md -o -name AGENTS.md -o -path './.claude/rules/*.md' \) -type f -print0)
+          exit $fail
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dev dependencies
+        run: uv sync --group dev
+
+      - name: Ruff (lint)
+        run: uv run ruff check .
+
+      - name: Ruff (format check)
+        run: uv run ruff format --check .
+
+      - name: Pytest
+        run: uv run pytest -q
+
+      - name: HACS validation
+        # hacs/action's last tagged release is from 2022; HACS documents @main. Pinned to a main
+        # commit so this public repo's CI never runs code that changed under it.
+        uses: hacs/action@1ebf01c408f29afcb6406bd431bc98fd8cbb15aa # main, 2026-06-08
+        with:
+          category: integration
+          # brands: a brand-new domain isn't in home-assistant/brands yet.
+          # license: HACS reads the license from GitHub's repo metadata, which
+          #   is derived from the DEFAULT branch. On a PR whose LICENSE isn't on
+          #   main yet this is a false negative; it passes once merged.
+          ignore: brands license
