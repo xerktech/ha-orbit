@@ -235,6 +235,8 @@ class OrbitClient:
         self._synced = False
         for device in self._devices.values():
             device.last_motion = None
+            # Entities derive their arrows from the direction: re-render now.
+            self._notify(device)
 
     def _handle_connect(self) -> None:
         # After a (paho background) reconnect, resync so no push is missed.
@@ -447,6 +449,20 @@ class OrbitClient:
             DoorState.OPENING: DoorState.CLOSING,
             DoorState.CLOSING: DoorState.OPENING,
         }.get(device.last_motion)
+
+    async def async_toggle_door(self, device_id: str) -> None:
+        """Press once, like the wall button; supersedes any open/close/stop."""
+        self._command_gen += 1
+        gen = self._command_gen
+        async with self._press_lock:
+            await self._async_fresh_state()
+            if gen != self._command_gen:
+                return
+            state = self._door_state(device_id)
+            if state is DoorState.UNKNOWN:
+                raise OrbitCommandError("the door's position is unknown")
+            await self.async_press_button(device_id)
+            await self._async_wait_for_result(device_id, state)
 
     async def async_open_door(self, device_id: str) -> None:
         """Open the door; no-op if already open/opening."""

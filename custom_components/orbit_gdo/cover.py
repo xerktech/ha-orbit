@@ -45,6 +45,9 @@ class OrbitCover(OrbitEntity, CoverEntity):
     """
 
     _attr_device_class = CoverDeviceClass.GARAGE
+    _attr_supported_features = (
+        CoverEntityFeature.OPEN | CoverEntityFeature.CLOSE | CoverEntityFeature.STOP
+    )
     _attr_name = None  # The device name is the cover name.
 
     def __init__(self, coordinator: OrbitDataUpdateCoordinator, device_id: str) -> None:
@@ -67,38 +70,29 @@ class OrbitCover(OrbitEntity, CoverEntity):
         return bool(self.device and self.device.door_state is DoorState.CLOSING)
 
     @property
-    def supported_features(self) -> CoverEntityFeature:
-        """Offer only the direction one press will move a stopped door.
-
-        The hub's single toggle reverses a stopped door's last direction, so
-        the other direction would first drive the door the wrong way. Home
-        Assistant has no "disabled" state for one arrow, so it is left out
-        (and hidden) until the door moves again. With the direction unknown
-        (after a restart or a gap), both stay and open/close drive the door
-        there with several presses.
-        """
-        features = CoverEntityFeature.STOP
-        direction = self.coordinator.client.press_direction(self._device_id)
-        if direction is not DoorState.CLOSING:
-            features |= CoverEntityFeature.OPEN
-        if direction is not DoorState.OPENING:
-            features |= CoverEntityFeature.CLOSE
-        return features
-
-    @property
     def current_cover_position(self) -> int | None:
-        """0/100 at the ends; 50 for a door stopped part-way (real position unknown).
+        """Position as Home Assistant needs it to enable the right arrows.
 
-        Without a position, Home Assistant treats any not-closed door as fully
-        open and disables "open" - so a door stopped part-way could only be
-        closed. Reporting it as part-way enables both directions.
+        The hub reports no real position, only closed/open/moving/stopped. A
+        stopped door reverses its last direction on the next press, so the
+        other direction would first drive it the wrong way: that arrow is
+        greyed out. Home Assistant greys "open" for a fully open cover and
+        "close" for a fully closed one, so a stopped door reports:
+          - next press closes it: no position (reads as fully open, like any
+            open door without one) - "open" greyed;
+          - next press opens it: 0 - "close" greyed (the state stays "open";
+            the Position sensor is the truthful one);
+          - direction unknown (after a restart or a gap): 50 - both enabled,
+            and open/close move it there with several presses.
         """
         device = self.device
         if device is None:
             return None
-        return {DoorState.CLOSED: 0, DoorState.OPEN: 100, DoorState.STOPPED: 50}.get(
-            device.door_state
-        )
+        state = device.door_state
+        if state is DoorState.STOPPED:
+            direction = self.coordinator.client.press_direction(self._device_id)
+            return {DoorState.CLOSING: None, DoorState.OPENING: 0}.get(direction, 50)
+        return {DoorState.CLOSED: 0, DoorState.OPEN: 100}.get(state)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
@@ -115,6 +109,14 @@ class OrbitCover(OrbitEntity, CoverEntity):
 
     async def async_stop_cover(self, **kwargs: Any) -> None:
         await self._command(self.coordinator.client.async_stop_door)
+
+    async def async_toggle(self, **kwargs: Any) -> None:
+        """One press, like the wall button (tile icon taps, remotes).
+
+        Home Assistant's default would call close on any not-closed door,
+        which for a door stopped on the way down means driving it up first.
+        """
+        await self._command(self.coordinator.client.async_toggle_door)
 
     async def _command(self, func) -> None:
         try:

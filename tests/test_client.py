@@ -518,7 +518,7 @@ async def test_background_resync_notifies(session):
     t.hubs = [{**HUB, "reported": {"mdev": {"door": 1}}}]
     client._handle_connect()  # what paho triggers after a background reconnect
     await asyncio.gather(*client._tasks)
-    assert [d.door_state for d in seen] == [DoorState.OPEN]
+    assert seen[-1].door_state is DoorState.OPEN  # resync result reached HA
 
 
 async def test_disconnect_cancels_resync(session):
@@ -657,3 +657,40 @@ async def test_press_direction_survives_a_resync_but_not_a_gap(session):
     client._handle_connect()  # reconnect: pushes may have been missed
     assert client.press_direction("HUB1") is None
     await asyncio.gather(*client._tasks)
+
+
+async def test_press_direction_is_only_for_a_stopped_door(session):
+    t = DoorSim()
+    client = await _ready(session, t)
+    t.set("opening")
+    assert client.press_direction("HUB1") is None
+    t.set("closing")
+    assert client.press_direction("HUB1") is None
+    t.set("open")
+    assert client.press_direction("HUB1") is None
+
+
+async def test_toggle_is_one_press(session):
+    for start, after in [
+        ("stopped", "opening"),  # stopped on the way down: goes up
+        ("closed", "opening"),
+        ("open", "closing"),
+        ("opening", "stopped"),
+    ]:
+        t = DoorSim(start, "closing" if start == "stopped" else start)
+        client = await _ready(session, t)
+        await client.async_toggle_door("HUB1")
+        assert _cmds(t) == [0], start
+        assert t.state == after, start
+
+
+async def test_a_gap_re_renders_entities(session):
+    """Forgetting the direction must reach Home Assistant (arrows change)."""
+    t = DoorSim()
+    client = await _ready(session, t)
+    t.set("opening")
+    t.set("stopped")
+    seen = []
+    client.on_update = seen.append
+    client._mark_stale()
+    assert seen and client.press_direction("HUB1") is None
