@@ -17,8 +17,8 @@ from .coordinator import OrbitConfigEntry, OrbitDataUpdateCoordinator
 from .entity import OrbitEntity, OrbitPresence, async_add_entities_when_present
 from .orbitclient import DoorState, OrbitError
 
-# Unlimited: an open/close can take several watched presses (orbitclient
-# serialises moves itself), and stop must not queue behind one; it cancels it.
+# Unlimited: an open/close can take several watched presses, and stop must
+# not queue behind one. orbitclient serialises the presses themselves.
 PARALLEL_UPDATES = 0
 
 
@@ -39,9 +39,9 @@ async def async_setup_entry(
 class OrbitCover(OrbitEntity, CoverEntity):
     """A single Orbit garage door.
 
-    The hardware only has a toggle "button press"; open/close/stop are mapped
-    onto it using the reported state and last direction of travel, and refuse
-    rather than guess when a press would move the door the wrong way.
+    The hardware only has a toggle "button press"; orbitclient drives open,
+    close and stop with as many presses as it takes, watching the reported
+    state after each one.
     """
 
     _attr_device_class = CoverDeviceClass.GARAGE
