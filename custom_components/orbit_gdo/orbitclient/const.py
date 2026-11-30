@@ -67,4 +67,11 @@ CTRL_PRESS = 0
 CTRL_LIGHT_ON = 3
 CTRL_LIGHT_OFF = 4
 
+#: Open/close from a stopped or wrongly-moving door: start, stop, reverse.
+MAX_PRESSES_PER_MOVE = 3
+#: How long the hub gets to report the effect of a press (pushes arrive ~1s).
+PRESS_RESPONSE_TIMEOUT = 10.0
+#: Pause before pressing again on a door that has just stopped.
+PRESS_SETTLE = 1.0
+
 DEFAULT_TIMEOUT = 15.0

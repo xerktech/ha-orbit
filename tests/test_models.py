@@ -65,7 +65,6 @@ def test_parse_full_hub():
     assert d.door_sensor is None
     assert d.has_light is True
     assert d.timezone == "America/New_York"
-    assert d.last_motion is None
 
 
 def test_hub_without_autoclose_field():
@@ -77,13 +76,12 @@ def test_merge_sequence_tracks_motion():
     """Replays the real open -> stop -> close sequence from a capture."""
     d = OrbitDevice.from_dict(HUB)
     d = d.merged_with(_push(0))
-    assert (d.door_state, d.last_motion) == (DoorState.OPENING, DoorState.OPENING)
+    assert d.door_state is DoorState.OPENING
     d = d.merged_with(_push(2, autoclose=1))
     assert d.door_state is DoorState.STOPPED
-    assert d.last_motion is DoorState.OPENING
     assert d.autoclose_enabled is True
     d = d.merged_with(_push(3))
-    assert d.last_motion is DoorState.CLOSING
+    assert d.door_state is DoorState.CLOSING
     d = d.merged_with(_push(4))
     assert d.door_state is DoorState.CLOSED
     # Fields absent from the push are preserved.
@@ -99,3 +97,10 @@ def test_merge_does_not_mutate_original():
 def test_door_sensor_status():
     hub = {**HUB, "reported": {"mdev": {"door": 4, "firstdoor": {"door": 4, "GS": 2}}}}
     assert OrbitDevice.from_dict(hub).door_sensor is DoorSensorStatus.LOW_BATTERY
+
+
+def test_hub_name_is_trimmed():
+    """A real hub was named "Garage Door " in the app."""
+    d = OrbitDevice.from_dict({**HUB, "hub_name": "Garage Door "})
+    assert d.name == "Garage Door"
+    assert d.merged_with({"hub_name": " Side Door "}).name == "Side Door"

@@ -82,9 +82,6 @@ class OrbitDevice:
     model: str | None = None
     online: bool = True
     door_state: DoorState = DoorState.UNKNOWN
-    #: Last direction of travel seen (OPENING/CLOSING). A button press from
-    #: STOPPED reverses this, so it decides what "open"/"close" must do.
-    last_motion: DoorState | None = None
     door_sensor: DoorSensorStatus | None = None
     autoclose_enabled: bool | None = None
     wifi_rssi: int | None = None
@@ -107,7 +104,10 @@ class OrbitDevice:
             raise KeyError("hub payload contained no hub_id")
         device = cls(
             device_id=str(hub_id),
-            name=str(data.get("hub_name") or data.get("location") or f"Orbit {hub_id}"),
+            # The app keeps whatever was typed, trailing spaces included.
+            name=str(
+                data.get("hub_name") or data.get("location") or f"Orbit {hub_id}"
+            ).strip(),
             model=data.get("type"),
             online=bool(data.get("online", True)),
             timezone=data.get("timezone_id") or data.get("timezone"),
@@ -120,7 +120,7 @@ class OrbitDevice:
         if "online" in update:
             merged.online = bool(update["online"])
         if update.get("hub_name"):
-            merged.name = str(update["hub_name"])
+            merged.name = str(update["hub_name"]).strip()
         return merged._apply_reported(update.get("reported"))
 
     def _apply_reported(self, reported: Any) -> OrbitDevice:
@@ -134,8 +134,6 @@ class OrbitDevice:
         # mdev.door is authoritative for GDO (it leads firstdoor.door by a beat).
         if "door" in mdev:
             self.door_state = parse_door_state(mdev["door"])
-            if self.door_state in (DoorState.OPENING, DoorState.CLOSING):
-                self.last_motion = self.door_state
         if "rssi" in mdev:
             self.wifi_rssi = _as_optional_int(mdev["rssi"])
         if mdev.get("ssid"):

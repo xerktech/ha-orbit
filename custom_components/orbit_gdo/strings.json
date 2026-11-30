@@ -50,6 +50,18 @@
       "opener_light": {
         "name": "Light"
       }
+    },
+    "sensor": {
+      "door_position": {
+        "name": "Position",
+        "state": {
+          "closed": "Closed",
+          "open": "Open",
+          "partially_open": "Partially open",
+          "opening": "Opening",
+          "closing": "Closing"
+        }
+      }
     }
   }
 }
