@@ -398,9 +398,11 @@ class OrbitClient:
         """
         self._command_gen += 1
         gen = self._command_gen
-        await self._async_fresh_state()
         for _ in range(const.MAX_PRESSES_PER_MOVE):
             async with self._press_lock:
+                # Every iteration: a press that timed out (ours or a command
+                # ahead of us in the lock) leaves the cache stale.
+                await self._async_fresh_state()
                 if gen != self._command_gen:
                     _LOGGER.debug("Door %s superseded by a newer command", what)
                     return

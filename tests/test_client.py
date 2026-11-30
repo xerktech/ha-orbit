@@ -554,3 +554,70 @@ def test_queued_connect_callback_respects_paho_state(paho_connected):
     transport._loop_connected()
     assert transport.is_connected is paho_connected
     assert calls == ([1] if paho_connected else [])
+
+
+async def test_command_queued_behind_a_timeout_resyncs_first(session):
+    """The open's result push is lost while the door really opens; a stop
+    queued behind it must see the real (moving) door, not the stale cache."""
+    t = DoorSim("closed", responsive=False)
+    client = await _ready(session, t)
+    opening = asyncio.create_task(client.async_open_door("HUB1"))
+    await asyncio.sleep(0.05)
+    t.state, t.last = "opening", "opening"  # it did open; the push was lost
+    t.hubs = [{**HUB, "reported": {"mdev": {"door": 0}}}]
+    t.responsive = True
+    stop = asyncio.create_task(client.async_stop_door("HUB1"))
+    with pytest.raises(OrbitCommandError):
+        await opening
+    await stop
+    assert t.state == "stopped"
+
+
+async def test_end_of_travel_push_is_not_taken_as_the_press_result(session):
+    """OPEN arrives (end of travel) before the close press takes effect."""
+    t = DoorSim("opening", "opening", delay=0.08)
+    client = await _ready(session, t)
+    asyncio.get_running_loop().call_later(0.03, t.set, "open")
+    await client.async_close_door("HUB1")
+    await asyncio.sleep(0.2)
+    assert _cmds(t) == [0]
+    assert t.state == "closing"
+
+
+async def test_stop_during_settle_presses_nothing(session, monkeypatch):
+    monkeypatch.setattr(const, "PRESS_SETTLE", 0.1)
+    t = DoorSim("stopped", "closing", delay=0.02)
+    client = await _ready(session, t)
+    move = asyncio.create_task(client.async_close_door("HUB1"))
+    await asyncio.sleep(0.03)  # the move is in its settle pause
+    await client.async_stop_door("HUB1")
+    await move
+    await asyncio.sleep(0.15)
+    assert _cmds(t) == []
+    assert t.state == "stopped"
+
+
+async def test_superseded_move_does_not_take_its_next_press(session):
+    """Open requested while close's first press is in flight: close must not
+    press again (that would stop the door the open wants moving)."""
+    t = DoorSim("stopped", "closing", delay=0.05)
+    client = await _ready(session, t)
+    close = asyncio.create_task(client.async_close_door("HUB1"))
+    await asyncio.sleep(0.03)  # past the settle pause, press in flight
+    await client.async_open_door("HUB1")
+    await close
+    await asyncio.sleep(0.15)
+    assert _cmds(t) == [0]
+    assert t.state == "opening"
+
+
+async def test_press_result_from_a_resync_wakes_the_wait(session):
+    """A press result can arrive via a full device list, not only a push."""
+    t = DoorSim("closed", responsive=False)
+    client = await _ready(session, t)
+    opening = asyncio.create_task(client.async_open_door("HUB1"))
+    await asyncio.sleep(0.05)
+    t.hubs = [{**HUB, "reported": {"mdev": {"door": 0}}}]
+    await client.async_get_devices()  # the coordinator's periodic poll
+    await opening  # woken by the list, no timeout
+    assert client.devices["HUB1"].door_state is DoorState.OPENING
