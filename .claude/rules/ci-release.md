@@ -12,7 +12,7 @@ paths:
   `release.yml` follow pipelines' conventions written out by hand; keep them in step with
   pipelines' `docs/usage.md` rather than inventing new ones.
 - The required check is `pr / gate` (the `gate` job's `name:`), the org's uniform check name;
-  main's ruleset requires it (XERK-3583 adds the ruleset).
+  the ruleset "main: pr / gate required" requires it.
 - Never rename that job, add a paths filter to `pr.yml`, or put an `if:` on the job: a required
   check that never reports blocks every PR.
 - GitHub-hosted runners only. Fork PRs run this repo's workflows; never point a job at a
@@ -25,4 +25,4 @@ paths:
 - HACS installs the release asset `orbit_gdo.zip` (`hacs.json` `zip_release`). Renaming the
   asset or dropping `zip_release` breaks every existing install's updates.
 - Release tags are permanent: a bad release is fixed by a new one, never by moving or deleting
-  its tag (XERK-3583 adds the tag ruleset that enforces it).
+  its tag (the ruleset "release tags are permanent" refuses both).

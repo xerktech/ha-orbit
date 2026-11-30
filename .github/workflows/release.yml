@@ -8,8 +8,8 @@ name: release
 #   - The version is stamped into manifest.json inside the release zip, which is what HACS
 #     installs (hacs.json zip_release). The repo's manifest version is not the source of truth.
 #   - The git tag is created with the GitHub release, in one call, last. Everything before it
-#     is idempotent, so a failed run is simply re-run. Tags are never moved (the tag ruleset
-#     enforces it once XERK-3583 adds it).
+#     is idempotent, so a failed run is simply re-run. Tags are never moved (the ruleset
+#     "release tags are permanent" refuses it).
 #   - A run releases main's tip. GitHub keeps one pending run per concurrency group, so two
 #     quick merges can land in one release; nothing is ever skipped.
 on:
