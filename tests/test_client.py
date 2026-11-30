@@ -694,3 +694,69 @@ async def test_a_gap_re_renders_entities(session):
     client.on_update = seen.append
     client._mark_stale()
     assert seen and client.press_direction("HUB1") is None
+
+
+async def test_cover_position_greys_the_arrow_a_press_cannot_serve(session):
+    t = DoorSim()
+    client = await _ready(session, t)
+    assert client.cover_position("HUB1") == 0  # closed
+    t.set("opening")
+    assert client.cover_position("HUB1") is None
+    t.set("stopped")  # next press closes: grey "open" (100)
+    assert client.cover_position("HUB1") == 100
+    t.set("closing")
+    t.set("stopped")  # next press opens: grey "close" (0)
+    assert client.cover_position("HUB1") == 0
+    client._mark_stale()  # direction unknown: both arrows
+    assert client.cover_position("HUB1") == 50
+    t.set("open")
+    assert client.cover_position("HUB1") == 100
+
+
+async def test_toggle_waits_out_the_settle_after_a_stop(session, monkeypatch):
+    """A double-tap (stop, then reverse) must not press right after the stop."""
+    monkeypatch.setattr(const, "PRESS_SETTLE", 0.1)
+    t = DoorSim("stopped", "closing")
+    client = await _ready(session, t)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    await client.async_toggle_door("HUB1")
+    assert loop.time() - start >= 0.1
+    assert _cmds(t) == [0] and t.state == "opening"
+
+
+async def test_toggle_queued_behind_a_move_takes_over(session):
+    """A tap during a 3-press close supersedes it: the close stops pressing,
+    the toggle presses once on the state the close's press left."""
+    t = DoorSim("stopped", "closing", delay=0.05)
+    client = await _ready(session, t)
+    close = asyncio.create_task(client.async_close_door("HUB1"))
+    await asyncio.sleep(0.03)  # the close's first press is in flight
+    await client.async_toggle_door("HUB1")
+    await close
+    await asyncio.sleep(0.15)
+    assert _cmds(t) == [0, 0]  # close's press (opening), toggle's (stop)
+    assert t.state == "stopped"
+
+
+async def test_a_newer_command_drops_a_queued_toggle(session):
+    t = DoorSim("closed", delay=0.05)
+    client = await _ready(session, t)
+    first = asyncio.create_task(client.async_open_door("HUB1"))
+    await asyncio.sleep(0.01)
+    toggle = asyncio.create_task(client.async_toggle_door("HUB1"))
+    await asyncio.sleep(0.01)
+    await client.async_open_door("HUB1")  # newest: already opening, no press
+    await asyncio.gather(first, toggle)
+    await asyncio.sleep(0.15)
+    assert _cmds(t) == [0] and t.state == "opening"
+
+
+async def test_toggle_resyncs_a_stale_cache_first(session):
+    t = DoorSim("closed")
+    client = await _ready(session, t)
+    t.state = "opening"  # moved unseen
+    t.hubs = [{**HUB, "reported": {"mdev": {"door": 0}}}]
+    client._mark_stale()
+    await client.async_toggle_door("HUB1")
+    assert t.state == "stopped"  # pressed on the real (moving) door

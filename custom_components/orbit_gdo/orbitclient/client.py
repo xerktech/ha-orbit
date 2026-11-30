@@ -450,6 +450,28 @@ class OrbitClient:
             DoorState.CLOSING: DoorState.OPENING,
         }.get(device.last_motion)
 
+    def cover_position(self, device_id: str) -> int | None:
+        """The position the cover entity reports, chosen to grey its arrows.
+
+        The hub reports no real position, only closed/open/moving/stopped.
+        Home Assistant greys "open" at position 100 and "close" at 0 (it needs
+        a number: newer frontends treat a missing position as "not fully
+        open"). A stopped door reverses its last direction on the next press,
+        so the other arrow would first drive it the wrong way and is greyed:
+          - next press closes it: 100 - "open" greyed;
+          - next press opens it: 0 - "close" greyed;
+          - direction unknown (after a restart or a gap): 50 - both enabled,
+            and open/close move it there with several presses.
+        The cover's state stays "open" throughout; the Position sensor is the
+        truthful one. Moving or unknown: no position.
+        """
+        state = self._door_state(device_id)
+        if state is DoorState.STOPPED:
+            return {DoorState.CLOSING: 100, DoorState.OPENING: 0}.get(
+                self.press_direction(device_id), 50
+            )
+        return {DoorState.CLOSED: 0, DoorState.OPEN: 100}.get(state)
+
     async def async_toggle_door(self, device_id: str) -> None:
         """Press once, like the wall button; supersedes any open/close/stop."""
         self._command_gen += 1
@@ -459,6 +481,12 @@ class OrbitClient:
             if gen != self._command_gen:
                 return
             state = self._door_state(device_id)
+            if state is DoorState.STOPPED:
+                # The hub can miss a press that lands right after a stop.
+                await asyncio.sleep(const.PRESS_SETTLE)
+                if gen != self._command_gen:
+                    return
+                state = self._door_state(device_id)
             if state is DoorState.UNKNOWN:
                 raise OrbitCommandError("the door's position is unknown")
             await self.async_press_button(device_id)

@@ -71,28 +71,11 @@ class OrbitCover(OrbitEntity, CoverEntity):
 
     @property
     def current_cover_position(self) -> int | None:
-        """Position as Home Assistant needs it to enable the right arrows.
+        """A position that greys out the arrow a press can't serve.
 
-        The hub reports no real position, only closed/open/moving/stopped. A
-        stopped door reverses its last direction on the next press, so the
-        other direction would first drive it the wrong way: that arrow is
-        greyed out. Home Assistant greys "open" for a fully open cover and
-        "close" for a fully closed one, so a stopped door reports:
-          - next press closes it: no position (reads as fully open, like any
-            open door without one) - "open" greyed;
-          - next press opens it: 0 - "close" greyed (the state stays "open";
-            the Position sensor is the truthful one);
-          - direction unknown (after a restart or a gap): 50 - both enabled,
-            and open/close move it there with several presses.
+        See ``OrbitClient.cover_position``: the hub reports no real position.
         """
-        device = self.device
-        if device is None:
-            return None
-        state = device.door_state
-        if state is DoorState.STOPPED:
-            direction = self.coordinator.client.press_direction(self._device_id)
-            return {DoorState.CLOSING: None, DoorState.OPENING: 0}.get(direction, 50)
-        return {DoorState.CLOSED: 0, DoorState.OPEN: 100}.get(state)
+        return self.coordinator.client.cover_position(self._device_id)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
