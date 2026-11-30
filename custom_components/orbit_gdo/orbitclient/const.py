@@ -69,8 +69,14 @@ CTRL_LIGHT_OFF = 4
 
 #: Open/close from a stopped or wrongly-moving door: start, stop, reverse.
 MAX_PRESSES_PER_MOVE = 3
-#: How long the hub gets to report the effect of a press (pushes arrive ~1s).
-PRESS_RESPONSE_TIMEOUT = 10.0
+#: How long the hub gets to report the effect of a press. Measured on a real
+#: GDO (2026-11-30): a press that starts the door OPENING or stops it is
+#: reported in 1-3s, but one that starts it CLOSING is reported 10.5-11.5s
+#: later - the opener's pre-close warning (it flashes/beeps before a remote
+#: close, as UL 325 requires) runs before the motor and the report. A shorter
+#: timeout abandons a multi-press move mid-way, leaving the door going the
+#: wrong way.
+PRESS_RESPONSE_TIMEOUT = 25.0
 #: Pause before pressing again on a door that has just stopped.
 PRESS_SETTLE = 1.0
 
