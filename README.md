@@ -66,6 +66,14 @@ The `orbitclient/` package under `custom_components/orbit_gdo/` has **no Home
 Assistant dependency** and is unit‑tested standalone (REST via `aioresponses`,
 MQTT via a fake transport, fixtures taken from real hub traffic).
 
+`tests_ha/` runs the integration inside Home Assistant with the real paho
+transport against a local TLS mosquitto. Home Assistant needs a newer Python
+than the project, so it gets its own environment (needs `mosquitto` installed):
+
+```bash
+uv run --no-project --python 3.14 --with-requirements tests_ha/requirements.txt pytest tests_ha
+```
+
 ## License
 
 MIT — see [`LICENSE`](LICENSE).
