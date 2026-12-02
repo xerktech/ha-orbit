@@ -52,8 +52,10 @@ def build_default_transport() -> MqttTransport:
 def _build_ssl_context() -> ssl.SSLContext:
     """TLS context: system roots plus the bundled chain (blocking: reads files).
 
-    The bundle only supplies the intermediate the broker fails to send; keeping
-    the system roots means a future re-issue under another CA still verifies.
+    The bundle supplies the intermediate the broker fails to send. While the
+    broker sends no intermediate, a re-issue under another intermediate fails
+    to verify until the bundle is refreshed; the scheduled ``broker-tls``
+    workflow (scripts/check_broker_tls.py) watches for that.
     """
     ctx = ssl.create_default_context()
     ctx.load_verify_locations(cafile=str(const.CA_BUNDLE))

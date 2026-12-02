@@ -7,8 +7,12 @@ a release ships a new bundle. This script catches that early; the scheduled
 ``broker-tls`` workflow runs it daily.
 
 It fails (exit 1) when:
-  - a TLS handshake using the integration's own SSL context does not verify, or
-  - the broker's leaf or any bundled certificate expires within ``--days`` days.
+  - the bundle cannot be loaded,
+  - the broker is unreachable, or a TLS handshake using the integration's own
+    SSL context does not verify, or
+  - a bundled certificate expires within ``--days`` days.
+It only warns when the broker's leaf is that close to expiry: renewing it is
+Skylink's job, and the handshake check catches a renewal we can't verify.
 
 Run: ``uv run python scripts/check_broker_tls.py [--days 45]``
 """
@@ -49,7 +53,11 @@ def main() -> int:
 
     # The bundle alone, so get_ca_certs() lists exactly what we ship.
     bundle_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    bundle_ctx.load_verify_locations(cafile=str(const.CA_BUNDLE))
+    try:
+        bundle_ctx.load_verify_locations(cafile=str(const.CA_BUNDLE))
+    except (OSError, ssl.SSLError) as err:
+        print(f"::error::cannot load {const.CA_BUNDLE}: {err}")
+        return 1
     for cert in bundle_ctx.get_ca_certs():
         left = _days_left(cert)
         print(f"bundle: {_name(cert)} expires {cert['notAfter']} ({left:.0f} days)")
