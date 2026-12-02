@@ -1,6 +1,7 @@
 ---
 paths:
   - ".github/**"
+  - "scripts/**"
   - "VERSION"
   - "hacs.json"
   - "custom_components/orbit_gdo/manifest.json"
@@ -26,3 +27,9 @@ paths:
   asset or dropping `zip_release` breaks every existing install's updates.
 - Release tags are permanent: a bad release is fixed by a new one, never by moving or deleting
   its tag (the ruleset "release tags are permanent" refuses both).
+- `broker-tls.yml` runs `scripts/check_broker_tls.py` daily: a handshake with the Orbit broker
+  using the integration's own SSL context, plus an expiry check on `orbit_ca.pem`. The broker
+  sends no intermediate, so a re-issue under a new one breaks MQTT until a release ships it.
+- Never make that check part of `pr / gate`: it depends on a third-party host.
+- GitHub disables scheduled workflows after 60 days without repo activity; re-enable
+  `broker-tls` in the Actions tab if it shows as disabled.

@@ -1,0 +1,49 @@
+name: broker-tls
+
+# Daily check that the bundled CA chain (orbit_ca.pem) still verifies the Orbit MQTT broker.
+# The broker sends only its leaf certificate; if Skylink re-issues it under an intermediate we
+# don't ship, or a bundled certificate nears expiry, MQTT breaks for every user until a release
+# ships a new bundle. A failure opens (or comments on) one tracking issue.
+# Not a PR check: it depends on a third-party host, so it must never gate merges.
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions: { contents: read, issues: write }
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dev dependencies
+        run: uv sync --group dev
+
+      - name: Handshake with the broker using the bundled chain
+        id: check
+        run: uv run python scripts/check_broker_tls.py --days 45
+
+      - name: Open or update the tracking issue
+        if: failure() && steps.check.outcome == 'failure' && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Broker TLS check failing: refresh orbit_ca.pem"
+          n=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number')
+          body="The scheduled broker TLS check failed: $RUN_URL
+          If the log shows a certificate verify failure or a bundled cert near expiry, refresh custom_components/orbit_gdo/orbitclient/orbit_ca.pem with the broker's current issuer chain, then cut a release. If the broker was just unreachable, close this once a later run passes."
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --repo "$GITHUB_REPOSITORY" --body "Still failing: $RUN_URL"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi
