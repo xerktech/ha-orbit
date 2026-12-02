@@ -165,12 +165,6 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-def _port_open(port: int) -> bool:
-    with _true_socket() as sock:
-        sock.settimeout(0.2)
-        return sock.connect_ex((HOST, port)) == 0
-
-
 @dataclass
 class Broker:
     port: int
@@ -213,11 +207,11 @@ def start_broker(cert_dir: Path, workdir: Path) -> Broker:
     process = subprocess.Popen(
         ["mosquitto", "-c", str(conf)], stdout=log, stderr=subprocess.STDOUT
     )
-    # Ready once mosquitto says it bound the port itself: an open port alone
-    # could be another process that took it after _free_port released it.
-    bound = f"listen socket on port {port}"
+    # mosquitto logs "running" only after every listener bound. An open port
+    # alone could be another process that took it after _free_port released it
+    # (mosquitto then logs "Address already in use" and exits).
     deadline = time.monotonic() + 10
-    while not (bound in (workdir / "mosquitto.log").read_text() and _port_open(port)):
+    while " running" not in (workdir / "mosquitto.log").read_text():
         if process.poll() is not None or time.monotonic() > deadline:
             process.kill()
             process.wait()
