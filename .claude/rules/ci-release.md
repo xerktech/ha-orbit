@@ -27,6 +27,8 @@ paths:
   asset or dropping `zip_release` breaks every existing install's updates.
 - Release tags are permanent: a bad release is fixed by a new one, never by moving or deleting
   its tag (the ruleset "release tags are permanent" refuses both).
+- `pr / gate` also runs `tests_ha/` on Python 3.14 in a separate uv env, after apt-installing
+  mosquitto. It stays a step in the one job, not a second job (pipelines' consolidation rule).
 - `broker-tls.yml` runs `scripts/check_broker_tls.py` daily: a handshake with the Orbit broker
   using the integration's own SSL context, plus an expiry check on `orbit_ca.pem`. The broker
   sends no intermediate, so a re-issue under a new one breaks MQTT until a release ships it.
