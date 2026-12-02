@@ -57,14 +57,16 @@ jobs:
       # The integration inside Home Assistant, with real paho against a local TLS mosquitto.
       # Home Assistant needs a newer Python than requires-python allows, so this suite gets
       # its own uv environment (pinned by tests_ha/requirements.txt), not a dependency group.
-      # Ubuntu's mosquitto package ships an AppArmor profile that confines the binary to
-      # /etc/mosquitto and friends, so it can't read the tests' config in pytest's tmp dir.
+      # Ubuntu's apparmor package ships a profile (apparmor.d/mosquitto) that confines
+      # /usr/sbin/mosquitto to /etc/mosquitto and friends, so it can't read the tests' config
+      # in pytest's tmp dir ("Unable to open config file"). Unload it for this VM.
       - name: Install mosquitto
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends mosquitto
-          profile=/etc/apparmor.d/usr.sbin.mosquitto
-          if [ -f "$profile" ]; then sudo apparmor_parser -R "$profile"; fi
+          for profile in /etc/apparmor.d/mosquitto /etc/apparmor.d/usr.sbin.mosquitto; do
+            if [ -f "$profile" ]; then sudo apparmor_parser -R "$profile"; fi
+          done
 
       - name: Pytest (Home Assistant + MQTT)
         run: >-

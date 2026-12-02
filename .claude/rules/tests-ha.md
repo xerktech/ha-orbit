@@ -23,5 +23,6 @@ paths:
   the generated config sets `user` to the current user.
 - `SSL_CERT_FILE` stands in for the system roots in the TLS tests (`create_default_context`
   reads it per call).
-- On ubuntu-latest, the apt mosquitto runs under an AppArmor profile that can't read pytest's
-  tmp dir ("Unable to open config file"); `pr.yml` unloads that profile after installing.
+- On ubuntu-latest, the apt mosquitto runs under AppArmor profile `/etc/apparmor.d/mosquitto`
+  (from the `apparmor` package, not mosquitto's), which can't read pytest's tmp dir ("Unable to
+  open config file"); `pr.yml` unloads it after installing.
