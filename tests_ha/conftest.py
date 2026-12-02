@@ -21,6 +21,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
 from unittest.mock import patch
 
 import paho.mqtt.client as mqtt
@@ -174,10 +175,12 @@ def _port_open(port: int) -> bool:
 class Broker:
     port: int
     process: subprocess.Popen
+    log: IO[str]
 
     def stop(self) -> None:
         self.process.terminate()
         self.process.wait(timeout=10)
+        self.log.close()
 
 
 def start_broker(cert_dir: Path, workdir: Path) -> Broker:
@@ -210,16 +213,20 @@ def start_broker(cert_dir: Path, workdir: Path) -> Broker:
     process = subprocess.Popen(
         ["mosquitto", "-c", str(conf)], stdout=log, stderr=subprocess.STDOUT
     )
+    # Ready once mosquitto says it bound the port itself: an open port alone
+    # could be another process that took it after _free_port released it.
+    bound = f"listen socket on port {port}"
     deadline = time.monotonic() + 10
-    while not _port_open(port):
+    while not (bound in (workdir / "mosquitto.log").read_text() and _port_open(port)):
         if process.poll() is not None or time.monotonic() > deadline:
             process.kill()
+            process.wait()
             log.close()
             pytest.fail(
                 "mosquitto did not start:\n" + (workdir / "mosquitto.log").read_text()
             )
         time.sleep(0.05)
-    return Broker(port, process)
+    return Broker(port, process, log)
 
 
 @pytest.fixture(scope="session")
